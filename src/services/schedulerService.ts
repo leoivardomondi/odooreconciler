@@ -22,6 +22,12 @@ import {
   closeOpenJobSummaryReminderActivities,
   ensureMissingJobSummaryReminder,
 } from './jobSummaryReminderService';
+import {
+  fetchRecentJobSummaryAttachmentsFromOdoo,
+  findUnprocessedJobSummaryAttachments,
+  getProcessedHistoryAttachmentIds,
+  prioritizeSalesOrdersWithFreshJobSummaries,
+} from './jobSummaryFastWatcherService';
 import { logEvent } from './logService';
 import { OdooClient, getOdooQueueStats, isOdooTrafficPaused, setSchedulerRunActive } from './odooClient';
 import {
@@ -1181,7 +1187,7 @@ export async function runPoBillSchedulerCycle(
             error: chainErr instanceof Error ? chainErr.message : String(chainErr),
           });
         });
-      }, 5000);
+      }, 15_000);
     } else if (!stopRequested) {
       poBillContinuousPassAttemptedIds.clear();
       try {
@@ -1504,8 +1510,74 @@ export async function runSchedulerCycle(
         'Retrying candidate sales orders fetch from Odoo',
       );
     }
+    const [recentAttachmentsResult] = await Promise.all([
+      fetchRecentJobSummaryAttachmentsFromOdoo(
+        client,
+        settings.parser.filenameKeyword,
+        48,
+        100,
+      ).catch(() => []),
+    ]);
+    const processedHistoryAttachmentIds = await getProcessedHistoryAttachmentIds(
+      recentAttachmentsResult.map((a) => Number(a.id)),
+    );
+    const unprocessedJobSummaryAttachments = findUnprocessedJobSummaryAttachments(
+      recentAttachmentsResult,
+      processedHistoryAttachmentIds,
+      settings.parser.filenameKeyword,
+    );
+
+    // Pull in any confirmed target-company SOs that just received a fresh Job Summary PDF
+    // even if their date_order fell outside effectiveConfirmedFromDate
+    const candidateIdSet = new Set(candidateOrders.map((o) => o.id));
+    const missingUrgentOrderIds = [
+      ...new Set(
+        unprocessedJobSummaryAttachments
+          .map((a) => Number(a.res_id))
+          .filter((id) => id > 0 && !candidateIdSet.has(id)),
+      ),
+    ];
+    if (missingUrgentOrderIds.length > 0) {
+      try {
+        const targetCompanyId = await client.getTargetCompanyIdValue();
+        const extraUrgentOrders = await client.searchReadRecords<SalesOrderSummary>('sale.order', {
+          domain: [
+            ['id', 'in', missingUrgentOrderIds],
+            ['company_id', '=', targetCompanyId],
+            ['state', 'in', ['sale', 'done']],
+          ],
+          fields: [
+            'id',
+            'name',
+            'company_id',
+            'partner_id',
+            'date_order',
+            'amount_total',
+            'currency_id',
+            'state',
+            'user_id',
+            'create_uid',
+            'client_order_ref',
+          ],
+          limit: missingUrgentOrderIds.length + 5,
+        });
+        if (extraUrgentOrders.length > 0) {
+          candidateOrders = [...extraUrgentOrders, ...candidateOrders];
+        }
+      } catch (_extraErr) {
+        // Non-fatal: continue with primary candidates
+      }
+    }
+
     const recentlyRoutineOrderIds = getRecentlyRoutineSalesOrderIds(recentSalesOrderRunsForPlanning);
-    const orders = chooseSalesOrderBatch(candidateOrders, batchSize, recentlyRoutineOrderIds);
+    const prioritizedSelection = prioritizeSalesOrdersWithFreshJobSummaries({
+      candidateOrders,
+      unprocessedAttachments: unprocessedJobSummaryAttachments,
+      recentlyRoutineOrderIds,
+      batchSize,
+      maxUrgentBatchSize: 8,
+    });
+    const orders = prioritizedSelection.selectedOrders;
 
     scannedCount = orders.length;
     for (const order of candidateOrders) {

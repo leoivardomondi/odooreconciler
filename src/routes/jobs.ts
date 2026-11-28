@@ -34,6 +34,7 @@ import {
 import { reconcileWorkOrderQuantitiesForMo } from '../services/workOrderQuantityReconciliationService';
 import { ParsedJobSummaryResult } from '../models/types';
 import { closeOpenJobSummaryReminderActivities } from '../services/jobSummaryReminderService';
+import { processSingleSaleOrderJobSummaryNow } from '../services/jobSummaryFastWatcherService';
 import { logEvent } from '../services/logService';
 import { sendDailyMpesaReviewNotification } from '../services/mpesaReviewNotificationService';
 import { wakeInvoiceExtractionJobWorker } from '../services/invoiceExtractionJobService';
@@ -1259,34 +1260,13 @@ async function handleOdooSyncWebhook(req: Request, res: Response) {
             ? parsePositiveInteger(payload.id) || parsePositiveInteger(req.query.id)
             : null);
 
-        if (attachmentId && orderId) {
-          // Fast single-order targeted extraction for this specific Job Summary attachment
-          const history = await extractAttachmentForOrder(orderId, attachmentId);
-          await sendExtractedResultToOdoo(history.id, false);
-          try {
-            const settings = await getSettings();
-            const client = new OdooClient(settings.odoo);
-            await closeOpenJobSummaryReminderActivities(
-              client,
-              orderId,
-              `Job Summary PDF was uploaded via webhook sync.`,
-            );
-
-            // Audit any linked Purchase Orders against the newly extracted Job Summary
-            const latestExtracted = await getLatestExtractedResultByOrderId(orderId);
-            if (latestExtracted?.resultJson) {
-              await auditLinkedPurchaseOrdersForSaleOrder(
-                client,
-                orderId,
-                latestExtracted.resultJson as ParsedJobSummaryResult,
-              );
-            }
-            await checkSaleOrderInvoiceAndPayment(client, orderId).catch(() => null);
-          } catch {
-            // Non-critical reminder close failure
-          }
-        } else if (orderId) {
-          await runSchedulerCycle('cron');
+        if (orderId) {
+          // Run the complete single-order Job Summary pipeline immediately (extract -> send to Odoo &
+          // adjust cutting WO quantities -> modify MO components/stock -> audit PO vs Job Summary -> close reminders)
+          // without waiting for the 15-minute scheduler cooldown or PO Bill lock.
+          await processSingleSaleOrderJobSummaryNow(orderId, attachmentId || undefined, {
+            triggerSource: 'webhook',
+          });
           try {
             const settings = await getSettings();
             const client = new OdooClient(settings.odoo);

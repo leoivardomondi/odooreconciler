@@ -26,6 +26,7 @@ const poBillManualJobService_1 = require("./src/services/poBillManualJobService"
 const shopFloorValidationJobService_1 = require("./src/services/shopFloorValidationJobService");
 const weeklyShopFloorReportService_1 = require("./src/services/weeklyShopFloorReportService");
 const saleOrderInvoicePaymentReminderService_1 = require("./src/services/saleOrderInvoicePaymentReminderService");
+const jobSummaryFastWatcherService_1 = require("./src/services/jobSummaryFastWatcherService");
 const startupState_1 = require("./src/services/startupState");
 const paths_1 = require("./src/utils/paths");
 const configuredStartupStepTimeoutMs = Number(env_1.env.STARTUP_STEP_TIMEOUT_MS || 30000);
@@ -153,6 +154,7 @@ async function startServer() {
         (0, shopFloorValidationJobService_1.stopShopFloorValidationJobWorker)();
         (0, shopFloorPendingSyncService_1.stopShopFloorPendingSyncInterval)();
         (0, saleOrderInvoicePaymentReminderService_1.stopSaleOrderInvoicePaymentReminderInterval)();
+        (0, jobSummaryFastWatcherService_1.stopJobSummaryFastWatcherInterval)();
         await new Promise((resolve) => {
             server.close(() => resolve());
         }).catch(() => undefined);
@@ -213,6 +215,7 @@ async function startServer() {
             // so a cold start or Passenger worker respawn does not spike CPU/RAM and trigger a 503.
             setTimeout(() => (0, stockMirrorService_1.startStockMirrorInterval)(), 5_000).unref();
             setTimeout(() => (0, customerMirrorService_1.startCustomerMirrorInterval)(), 12_000).unref();
+            setTimeout(() => (0, jobSummaryFastWatcherService_1.startJobSummaryFastWatcherInterval)(), 18_000).unref();
             setTimeout(() => (0, shopFloorOperatorAccessSyncService_1.startShopFloorOperatorAccessSyncInterval)(), 20_000).unref();
             setTimeout(() => (0, shopFloorPendingSyncService_1.startShopFloorPendingSyncInterval)(), 28_000).unref();
             setTimeout(() => (0, boardIntakeSyncService_1.startBoardIntakeSyncInterval)(), 35_000).unref();

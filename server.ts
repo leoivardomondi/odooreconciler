@@ -23,6 +23,10 @@ import {
   startSaleOrderInvoicePaymentReminderInterval,
   stopSaleOrderInvoicePaymentReminderInterval,
 } from './src/services/saleOrderInvoicePaymentReminderService';
+import {
+  startJobSummaryFastWatcherInterval,
+  stopJobSummaryFastWatcherInterval,
+} from './src/services/jobSummaryFastWatcherService';
 import { markStartupFailed, markStartupReady, markStartupStep } from './src/services/startupState';
 import { storageDirectoryPath } from './src/utils/paths';
 
@@ -185,6 +189,7 @@ export async function startServer() {
     stopShopFloorValidationJobWorker();
     stopShopFloorPendingSyncInterval();
     stopSaleOrderInvoicePaymentReminderInterval();
+    stopJobSummaryFastWatcherInterval();
 
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
@@ -255,6 +260,7 @@ export async function startServer() {
       // so a cold start or Passenger worker respawn does not spike CPU/RAM and trigger a 503.
       setTimeout(() => startStockMirrorInterval(), 5_000).unref();
       setTimeout(() => startCustomerMirrorInterval(), 12_000).unref();
+      setTimeout(() => startJobSummaryFastWatcherInterval(), 18_000).unref();
       setTimeout(() => startShopFloorOperatorAccessSyncInterval(), 20_000).unref();
       setTimeout(() => startShopFloorPendingSyncInterval(), 28_000).unref();
       setTimeout(() => startBoardIntakeSyncInterval(), 35_000).unref();
