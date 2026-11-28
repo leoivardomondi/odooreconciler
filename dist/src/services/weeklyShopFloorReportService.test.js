@@ -337,10 +337,11 @@ const weeklyShopFloorReportService_1 = require("./weeklyShopFloorReportService")
         strict_1.default.ok(pdf.length > 2000, 'Expected rendered PDF to have substantial content');
         strict_1.default.equal(pdf.subarray(0, 5).toString('ascii'), '%PDF-');
     });
-    await t.test('computeOperatorSystemUsageSummary calculates usage share percentages, knowledge tiers, and excludes Leoivard', () => {
+    await t.test('computeOperatorSystemUsageSummary calculates usage share percentages, knowledge tiers, and excludes Leoivard and Janet', () => {
         const summary = (0, weeklyShopFloorReportService_1.computeOperatorSystemUsageSummary)({
             operators: [
                 { id: 4, name: 'Leoivard Ongule', email: 'dbadmin@urbanvibeinteriordesign.co.ke' },
+                { id: 9, name: 'Janet Awino Amollo', email: 'janetamollo01@gmail.com' },
                 { id: 6, name: 'Onyango Bitcher Akulo', email: 'onyangoakulo@gmail.com' },
                 { id: 5, name: 'Joel Ochango', email: 'joelochango22@gmail.com' },
                 { id: 23, name: 'Michael Ochieng Okoth', email: 'okothmike578@gmail.com' },
@@ -379,8 +380,8 @@ const weeklyShopFloorReportService_1 = require("./weeklyShopFloorReportService")
             ],
             appActivityByEmail: new Map([['onyangoakulo@gmail.com', 5]]),
         });
-        strict_1.default.equal(summary.operators.length, 3); // Leoivard excluded
-        strict_1.default.ok(!summary.operators.some((o) => /leoivard/i.test(o.name)));
+        strict_1.default.equal(summary.operators.length, 3); // Leoivard & Janet excluded
+        strict_1.default.ok(!summary.operators.some((o) => /leoivard|janet/i.test(o.name)));
         strict_1.default.equal(summary.operators[0].name, 'Onyango Bitcher Akulo');
         strict_1.default.equal(summary.operators[0].knowledgeLevel, 'Advanced');
         strict_1.default.ok(summary.operators[0].usageSharePercent > 50);
@@ -422,7 +423,7 @@ const weeklyShopFloorReportService_1 = require("./weeklyShopFloorReportService")
         strict_1.default.match(receiptSummary, /29 purchased-board receipt\(s\) need validation; 77 of 141 eligible MO\(s\) created in the period were completed by 2026-11-28 \(55%\)\./);
         strict_1.default.match(receiptSummary, /Reason:.*board intake logs automatically validate purchased-board receipts/i);
         strict_1.default.match(receiptSummary, /assistants\/helpers/i);
-        strict_1.default.equal((0, weeklyShopFloorReportService_1.getWeeklyReportCacheKey)('2026-11-18', '2026-11-24'), 'shop-floor:weekly-report-pdf:v8:2026-11-18:2026-11-24');
+        strict_1.default.equal((0, weeklyShopFloorReportService_1.getWeeklyReportCacheKey)('2026-11-18', '2026-11-24'), 'shop-floor:weekly-report-pdf:v9:2026-11-18:2026-11-24');
     });
     await t.test('summarizeSalesOrdersBillingBacklog counts Sharon & Candy uninvoiced, old unpaid, and old partially paid orders and prioritizes undone activities', () => {
         const backlog = (0, weeklyShopFloorReportService_1.summarizeSalesOrdersBillingBacklog)({

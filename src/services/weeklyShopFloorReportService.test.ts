@@ -387,10 +387,11 @@ test('weeklyShopFloorReportService - Sharon & Candy Attendance & Board Logging E
     assert.equal(pdf.subarray(0, 5).toString('ascii'), '%PDF-');
   });
 
-  await t.test('computeOperatorSystemUsageSummary calculates usage share percentages, knowledge tiers, and excludes Leoivard', () => {
+  await t.test('computeOperatorSystemUsageSummary calculates usage share percentages, knowledge tiers, and excludes Leoivard and Janet', () => {
     const summary = computeOperatorSystemUsageSummary({
       operators: [
         { id: 4, name: 'Leoivard Ongule', email: 'dbadmin@urbanvibeinteriordesign.co.ke' },
+        { id: 9, name: 'Janet Awino Amollo', email: 'janetamollo01@gmail.com' },
         { id: 6, name: 'Onyango Bitcher Akulo', email: 'onyangoakulo@gmail.com' },
         { id: 5, name: 'Joel Ochango', email: 'joelochango22@gmail.com' },
         { id: 23, name: 'Michael Ochieng Okoth', email: 'okothmike578@gmail.com' },
@@ -430,8 +431,8 @@ test('weeklyShopFloorReportService - Sharon & Candy Attendance & Board Logging E
       appActivityByEmail: new Map([['onyangoakulo@gmail.com', 5]]),
     });
 
-    assert.equal(summary.operators.length, 3); // Leoivard excluded
-    assert.ok(!summary.operators.some((o) => /leoivard/i.test(o.name)));
+    assert.equal(summary.operators.length, 3); // Leoivard & Janet excluded
+    assert.ok(!summary.operators.some((o) => /leoivard|janet/i.test(o.name)));
     assert.equal(summary.operators[0].name, 'Onyango Bitcher Akulo');
     assert.equal(summary.operators[0].knowledgeLevel, 'Advanced');
     assert.ok(summary.operators[0].usageSharePercent > 50);
@@ -476,7 +477,7 @@ test('weeklyShopFloorReportService - Sharon & Candy Attendance & Board Logging E
     assert.match(receiptSummary, /Reason:.*board intake logs automatically validate purchased-board receipts/i);
     assert.match(receiptSummary, /assistants\/helpers/i);
 
-    assert.equal(getWeeklyReportCacheKey('2026-11-18', '2026-11-24'), 'shop-floor:weekly-report-pdf:v8:2026-11-18:2026-11-24');
+    assert.equal(getWeeklyReportCacheKey('2026-11-18', '2026-11-24'), 'shop-floor:weekly-report-pdf:v9:2026-11-18:2026-11-24');
   });
 
   await t.test('summarizeSalesOrdersBillingBacklog counts Sharon & Candy uninvoiced, old unpaid, and old partially paid orders and prioritizes undone activities', () => {

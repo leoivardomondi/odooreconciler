@@ -1516,7 +1516,8 @@ function buildBoardLoggingEncouragementNote(rows) {
 }
 function computeOperatorSystemUsageSummary(input) {
     const norm = (s) => s.toLowerCase().replace(/\s+/g, ' ').trim();
-    const eligibleOps = input.operators.filter((op) => !(0, shopFloorReporting_1.isExcludedFromOperators)({ name: op.name, email: op.email }));
+    const eligibleOps = input.operators.filter((op) => !(0, shopFloorReporting_1.isExcludedFromOperators)({ name: op.name, email: op.email })
+        && !(0, shopFloorReporting_1.isExcludedFromBoardLogs)({ name: op.name, email: op.email }));
     const rawRows = eligibleOps.map((op) => {
         const opNorm = norm(op.name);
         const wc = input.workcenterSessionsByOperatorId.get(op.id) || { sessions: 0, workOrdersWorked: 0, openTimers: 0 };
@@ -2717,7 +2718,7 @@ function startWeeklyShopFloorReportInterval() {
     startWeeklyShopFloorReportWarmup();
 }
 function getWeeklyReportCacheKey(start, end) {
-    return `shop-floor:weekly-report-pdf:v8:${start}:${end}`;
+    return `shop-floor:weekly-report-pdf:v9:${start}:${end}`;
 }
 async function getOrBuildWeeklyShopFloorReportPdf(scope, options) {
     const settings = await (0, repositories_1.getSettings)();

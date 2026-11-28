@@ -2131,7 +2131,11 @@ export function computeOperatorSystemUsageSummary(input: {
   appActivityByEmail?: Map<string, number>;
 }): OperatorSystemUsageSummary {
   const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
-  const eligibleOps = input.operators.filter((op) => !isExcludedFromOperators({ name: op.name, email: op.email }));
+  const eligibleOps = input.operators.filter(
+    (op) =>
+      !isExcludedFromOperators({ name: op.name, email: op.email })
+      && !isExcludedFromBoardLogs({ name: op.name, email: op.email }),
+  );
 
   const rawRows = eligibleOps.map((op) => {
     const opNorm = norm(op.name);
@@ -3569,7 +3573,7 @@ export interface CachedWeeklyPdfData {
 }
 
 export function getWeeklyReportCacheKey(start: string, end: string): string {
-  return `shop-floor:weekly-report-pdf:v8:${start}:${end}`;
+  return `shop-floor:weekly-report-pdf:v9:${start}:${end}`;
 }
 
 export async function getOrBuildWeeklyShopFloorReportPdf(
