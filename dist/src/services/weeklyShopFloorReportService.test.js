@@ -316,6 +316,22 @@ const weeklyShopFloorReportService_1 = require("./weeklyShopFloorReportService")
                 },
             ],
             salesTeamAttendance: (0, weeklyShopFloorReportService_1.summarizeNamedStaffAttendance)([{ id: 1, name: 'Sharon Araka', roleLabel: 'Sales Optimizer' }], [{ employee_id: [1, 'Sharon Araka'], check_in: '2026-11-23 05:55:00', check_out: false, worked_hours: 0 }], ['2026-11-18', '2026-11-23'], '2026-11-18', '2026-11-24'),
+            salesBillingBacklog: (0, weeklyShopFloorReportService_1.summarizeSalesOrdersBillingBacklog)({
+                baselineDate: '2026-07-25',
+                reportStart: '2026-11-18',
+                reportEnd: '2026-11-24',
+                salesUsers: [
+                    { id: 2, name: 'Sharon Araka' },
+                    { id: 13, name: 'Candy Venesa' },
+                ],
+                saleOrders: [
+                    { id: 1, name: 'S04010', partner_id: [101, 'Client A'], user_id: [13, 'Candy Venesa'], date_order: '2026-11-24 08:00:00', amount_total: 15000, invoice_status: 'to invoice', invoice_ids: [], activity_ids: [501] },
+                ],
+                invoices: [],
+                activities: [
+                    { id: 501, summary: 'CREATE CUSTOMER INVOICE & REGISTER PAYMENT', activity_type_id: [1, 'Email'], date_deadline: '2026-11-24', state: 'overdue' },
+                ],
+            }),
         });
         strict_1.default.ok(Buffer.isBuffer(pdf));
         strict_1.default.ok(pdf.length > 2000, 'Expected rendered PDF to have substantial content');
@@ -406,7 +422,57 @@ const weeklyShopFloorReportService_1 = require("./weeklyShopFloorReportService")
         strict_1.default.match(receiptSummary, /29 purchased-board receipt\(s\) need validation; 77 of 141 eligible MO\(s\) created in the period were completed by 2026-11-28 \(55%\)\./);
         strict_1.default.match(receiptSummary, /Reason:.*board intake logs automatically validate purchased-board receipts/i);
         strict_1.default.match(receiptSummary, /assistants\/helpers/i);
-        strict_1.default.equal((0, weeklyShopFloorReportService_1.getWeeklyReportCacheKey)('2026-11-18', '2026-11-24'), 'shop-floor:weekly-report-pdf:v6:2026-11-18:2026-11-24');
+        strict_1.default.equal((0, weeklyShopFloorReportService_1.getWeeklyReportCacheKey)('2026-11-18', '2026-11-24'), 'shop-floor:weekly-report-pdf:v7:2026-11-18:2026-11-24');
+    });
+    await t.test('summarizeSalesOrdersBillingBacklog counts Sharon & Candy SOs lacking invoice or payment and prioritizes undone activities', () => {
+        const backlog = (0, weeklyShopFloorReportService_1.summarizeSalesOrdersBillingBacklog)({
+            baselineDate: '2026-07-25',
+            reportStart: '2026-11-22',
+            reportEnd: '2026-11-28',
+            salesUsers: [
+                { id: 2, name: 'Sharon Araka' },
+                { id: 13, name: 'Candy Venesa' },
+            ],
+            saleOrders: [
+                // Candy: no invoice + undone overdue activity
+                { id: 1, name: 'S04010', partner_id: [101, 'Client A'], user_id: [13, 'Candy Venesa'], date_order: '2026-11-24 08:00:00', amount_total: 15000, invoice_status: 'to invoice', invoice_ids: [], activity_ids: [501] },
+                // Candy: no invoice, no activity
+                { id: 2, name: 'S04018', partner_id: [102, 'Client B'], user_id: [13, 'Candy Venesa'], date_order: '2026-11-27 11:20:00', amount_total: 560, invoice_status: 'to invoice', invoice_ids: [], activity_ids: [] },
+                // Candy: paid invoice -> must NOT be in backlog
+                { id: 3, name: 'S04019', partner_id: [103, 'Client C'], user_id: [13, 'Candy Venesa'], date_order: '2026-11-27 09:50:00', amount_total: 9040, invoice_status: 'invoiced', invoice_ids: [901], activity_ids: [] },
+                // Sharon: partial payment + open activity on linked invoice
+                { id: 4, name: 'S04023', partner_id: [104, 'Client D'], user_id: [2, 'Sharon Araka'], date_order: '2026-11-28 07:32:00', amount_total: 84000, invoice_status: 'invoiced', invoice_ids: [902], activity_ids: [] },
+                // VA/ Urban Vibe 2 SO -> excluded
+                { id: 5, name: 'VA/S0001', partner_id: [105, 'Client E'], user_id: [13, 'Candy Venesa'], date_order: '2026-11-27 08:00:00', amount_total: 5000, invoice_status: 'to invoice', invoice_ids: [], activity_ids: [] },
+            ],
+            invoices: [
+                { id: 901, state: 'posted', move_type: 'out_invoice', payment_state: 'paid', amount_residual: 0, amount_total: 9040, activity_ids: [] },
+                { id: 902, state: 'posted', move_type: 'out_invoice', payment_state: 'partial', amount_residual: 10670, amount_total: 84000, activity_ids: [502] },
+            ],
+            activities: [
+                { id: 501, summary: 'CREATE CUSTOMER INVOICE & REGISTER PAYMENT', activity_type_id: [1, 'Email'], date_deadline: '2026-11-27', state: 'overdue' },
+                { id: 502, summary: 'Follow up balance payment', activity_type_id: [4, 'To-Do'], date_deadline: '2026-11-28', state: 'today' },
+            ],
+        });
+        strict_1.default.equal(backlog.totals.totalConfirmedSos, 4);
+        strict_1.default.equal(backlog.totals.lacksInvoiceCount, 2);
+        strict_1.default.equal(backlog.totals.lacksPaymentCount, 1);
+        strict_1.default.equal(backlog.totals.totalBacklogCount, 3);
+        strict_1.default.equal(backlog.totals.withPendingActivityCount, 2);
+        strict_1.default.equal(backlog.totals.totalOutstandingAmount, 15000 + 560 + 10670);
+        // Undone-activity items MUST be sorted ahead of non-activity items
+        strict_1.default.equal(backlog.items[0].soName, 'S04010');
+        strict_1.default.equal(backlog.items[0].hasPendingActivity, true);
+        strict_1.default.equal(backlog.items[0].isActivityOverdue, true);
+        strict_1.default.equal(backlog.items[1].soName, 'S04023');
+        strict_1.default.equal(backlog.items[1].hasPendingActivity, true);
+        strict_1.default.equal(backlog.items[1].issueLabel, 'Partial Payment');
+        strict_1.default.equal(backlog.items[2].soName, 'S04018');
+        strict_1.default.equal(backlog.items[2].hasPendingActivity, false);
+        const summaryBullet = (0, weeklyShopFloorReportService_1.buildWeeklySalesBillingBacklogPoint)(backlog);
+        strict_1.default.match(summaryBullet, /3 SO\(s\) still lack an invoice or registered payment \(2 no invoice, 1 unpaid\/partial; 2 with undone Odoo activity\)/);
+        strict_1.default.match(summaryBullet, /Candy Venesa: 2 \(2 no invoice, 0 unpaid, 1 w\/ undone activity\)/);
+        strict_1.default.match(summaryBullet, /Sharon Araka: 1 \(0 no invoice, 1 unpaid, 1 w\/ undone activity\)/);
     });
     await t.test('overtime summary counts distinct overtimes covered by the production team instead of inflated hours/reminders', () => {
         const sampleAttendance = [
