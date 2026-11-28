@@ -693,3 +693,50 @@ const boardProductClassifier_1 = require("./boardProductClassifier");
     strict_1.default.deepEqual(writtenMoQtys, [], 'MO quantity must NOT be overwritten to 40');
     strict_1.default.deepEqual(chatterMessages, [], 'No false "reconciled with Job Summary" chatter note may be posted');
 });
+(0, node_test_1.default)('detectDuplicateActiveCuttingMosForSaleOrder catches doubled MOs when cancelled/unlocked SO is reconfirmed without cancelling old MOs', () => {
+    const mos = [
+        {
+            id: 7001,
+            name: 'WH/MO/07001',
+            product_id: [625, 'Cutting White Particle 18mm'],
+            product_qty: 10,
+            qty_producing: 0,
+            qty_produced: 0,
+            state: 'confirmed',
+            origin: 'S04050',
+            company_id: [1, 'URBAN VIBE'],
+        },
+        {
+            id: 7025,
+            name: 'WH/MO/07025',
+            product_id: [625, 'Cutting White Particle 18mm'],
+            product_qty: 10,
+            qty_producing: 0,
+            qty_produced: 0,
+            state: 'progress',
+            origin: 'S04050',
+            company_id: [1, 'URBAN VIBE'],
+        },
+        {
+            id: 7026,
+            name: 'WH/MO/07026',
+            product_id: [597, 'Cutting Backer White Mdf 3mm'],
+            product_qty: 4,
+            qty_producing: 0,
+            qty_produced: 0,
+            state: 'confirmed',
+            origin: 'S04050',
+            company_id: [1, 'URBAN VIBE'],
+        },
+    ];
+    const rawMovesByMoId = new Map([
+        [7001, [{ id: 1, product_id: [37, 'White Particle 18mm'], product_uom_qty: 10, state: 'confirmed' }]],
+        [7025, [{ id: 2, product_id: [37, 'White Particle 18mm'], product_uom_qty: 10, state: 'assigned' }]],
+        [7026, [{ id: 3, product_id: [294, 'Backer White MDF 3mm'], product_uom_qty: 4, state: 'confirmed' }]],
+    ]);
+    const groups = (0, workOrderQuantityReconciliationService_1.detectDuplicateActiveCuttingMosForSaleOrder)(mos, rawMovesByMoId);
+    strict_1.default.equal(groups.length, 1);
+    strict_1.default.equal(groups[0].primaryMo.name, 'WH/MO/07025', 'In-progress MO must be kept as primary');
+    strict_1.default.deepEqual(groups[0].duplicateMos.map((m) => m.name), ['WH/MO/07001']);
+    strict_1.default.equal(groups[0].combinedQty, 20);
+});

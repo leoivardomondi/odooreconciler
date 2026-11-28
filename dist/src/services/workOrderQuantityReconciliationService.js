@@ -7,6 +7,7 @@ exports.doesLineMatchMoBoardMaterial = doesLineMatchMoBoardMaterial;
 exports.computeSoBoardQuantityForMo = computeSoBoardQuantityForMo;
 exports.determineTargetCuttingQuantity = determineTargetCuttingQuantity;
 exports.reconcileWorkOrderQuantitiesForMo = reconcileWorkOrderQuantitiesForMo;
+exports.detectDuplicateActiveCuttingMosForSaleOrder = detectDuplicateActiveCuttingMosForSaleOrder;
 exports.reconcileWorkOrderQuantitiesForSaleOrder = reconcileWorkOrderQuantitiesForSaleOrder;
 exports.reconcileWorkOrderQuantitiesForPurchaseOrder = reconcileWorkOrderQuantitiesForPurchaseOrder;
 const repositories_1 = require("../models/repositories");
@@ -802,6 +803,63 @@ async function reconcileWorkOrderQuantitiesForMoInner(client, moId, options) {
     };
 }
 /**
+ * Detects duplicate active (non-done, non-cancel) cutting MOs on the SAME Sales Order
+ * sharing the same cutting product / board component — which happens when an SO is
+ * unlocked or cancelled and reconfirmed in Odoo without cancelling the original MOs.
+ * Keeps 1 primary MO (preferring already-in-progress/to_close, then newest) and flags
+ * the extra MO(s) so component requirements are not silently doubled.
+ */
+function detectDuplicateActiveCuttingMosForSaleOrder(candidateMos, rawMovesByMoId) {
+    const byMaterialKey = new Map();
+    for (const mo of candidateMos || []) {
+        if (['done', 'cancel'].includes(String(mo.state || '').toLowerCase()))
+            continue;
+        const prodName = relationLabel(mo.product_id);
+        const moves = rawMovesByMoId.get(mo.id) || [];
+        const boardMove = moves.find((m) => (0, boardProductClassifier_1.isBoardProductName)(relationLabel(m.product_id)));
+        const isCutting = isCuttingProductOrWorkOrder(prodName) || Boolean(boardMove);
+        if (!isCutting)
+            continue;
+        const boardId = boardMove && Array.isArray(boardMove.product_id) ? Number(boardMove.product_id[0]) : 0;
+        const prodId = Array.isArray(mo.product_id) ? Number(mo.product_id[0]) : 0;
+        const normBoard = boardMove
+            ? (0, boardProductClassifier_1.normalizeBoardProductName)(relationLabel(boardMove.product_id))
+            : (0, boardProductClassifier_1.normalizeBoardProductName)(prodName);
+        const key = boardId > 0 ? `board:${boardId}` : (prodId > 0 ? `prod:${prodId}` : `norm:${normBoard}`);
+        if (!key || key === 'norm:')
+            continue;
+        const group = byMaterialKey.get(key) || [];
+        group.push(mo);
+        byMaterialKey.set(key, group);
+    }
+    const stateRank = (state) => {
+        const s = String(state || '').toLowerCase();
+        if (s === 'to_close')
+            return 3;
+        if (s === 'progress')
+            return 2;
+        return 1;
+    };
+    const duplicates = [];
+    for (const [materialKey, mos] of byMaterialKey.entries()) {
+        if (mos.length < 2)
+            continue;
+        const sorted = [...mos].sort((a, b) => {
+            const rankDiff = stateRank(b.state) - stateRank(a.state);
+            if (rankDiff !== 0)
+                return rankDiff;
+            return Number(b.id) - Number(a.id); // newest first among equal states
+        });
+        duplicates.push({
+            materialKey,
+            primaryMo: sorted[0],
+            duplicateMos: sorted.slice(1),
+            combinedQty: mos.reduce((sum, m) => sum + Number(m.product_qty || 0), 0),
+        });
+    }
+    return duplicates;
+}
+/**
  * Reconciles cutting work orders and MO quantities for all active Manufacturing Orders
  * linked to a Sales Order.
  */
@@ -810,10 +868,10 @@ async function reconcileWorkOrderQuantitiesForSaleOrder(client, saleOrderId, opt
         ? { id: saleOrderId, name: options.soName }
         : undefined;
     if (!so) {
-        const saleOrders = await client.readRecords('sale.order', [saleOrderId], ['id', 'name']);
+        const saleOrders = await client.readRecords('sale.order', [saleOrderId], ['id', 'name', 'state']);
         so = saleOrders[0];
     }
-    if (!so)
+    if (!so || String(so.state || '').toLowerCase() === 'cancel')
         return [];
     let resolvedJobSummary = options?.parsedJobSummary;
     if (!resolvedJobSummary) {
@@ -937,9 +995,47 @@ async function reconcileWorkOrderQuantitiesForSaleOrder(client, saleOrderId, opt
             }
         }
     }
+    // Detect duplicate active cutting MOs for the same material on this SO (typically caused by
+    // cancelling/unlocking and reconfirming an SO without cancelling the earlier MOs).
+    const duplicateGroups = detectDuplicateActiveCuttingMosForSaleOrder(candidateMos, rawMovesByMoId);
+    const duplicateMoIds = new Set();
+    for (const dupGroup of duplicateGroups) {
+        for (const dupMo of dupGroup.duplicateMos) {
+            duplicateMoIds.add(dupMo.id);
+        }
+        const dupNames = dupGroup.duplicateMos.map((m) => `${m.name} (qty ${m.product_qty})`).join(', ');
+        const prodLabel = relationLabel(dupGroup.primaryMo.product_id) || dupGroup.materialKey;
+        const warningSnippet = `Duplicate active cutting MO detected on ${so.name} for ${prodLabel}`;
+        const warningHtml = `<p>⚠️ <strong>Duplicate Active Cutting MO Detected (${so.name})</strong></p>` +
+            `<p>Multiple open cutting MOs exist for <strong>${prodLabel}</strong>: primary MO <strong>${dupGroup.primaryMo.name}</strong> (qty ${dupGroup.primaryMo.product_qty}) and duplicate MO(s) <strong>${dupNames}</strong> (combined qty: <strong>${dupGroup.combinedQty}</strong>).</p>` +
+            `<p>This typically happens when a Sales Order is unlocked or cancelled and reconfirmed without cancelling previous MOs. Please cancel the duplicate MO(s) in Odoo so board components are not doubled.</p>`;
+        await client.postModelChatterMessage('sale.order', so.id, warningHtml, undefined, {
+            skipSoSync: true,
+            checkExisting: true,
+            dedupeSnippet: warningSnippet,
+        }).catch(() => null);
+        for (const dupMo of dupGroup.duplicateMos) {
+            await client.postModelChatterMessage('mrp.production', dupMo.id, warningHtml, undefined, {
+                skipSoSync: true,
+                checkExisting: true,
+                dedupeSnippet: warningSnippet,
+            }).catch(() => null);
+        }
+        await (0, logService_1.logEvent)('warn', 'Duplicate active cutting MOs detected on Sales Order', {
+            soId: so.id,
+            soName: so.name,
+            materialKey: dupGroup.materialKey,
+            primaryMo: dupGroup.primaryMo.name,
+            duplicateMos: dupGroup.duplicateMos.map((m) => m.name),
+            combinedQty: dupGroup.combinedQty,
+        }).catch(() => null);
+    }
     const results = [];
     const claimedMaterialNames = [];
     for (const candidate of candidateMos) {
+        if (duplicateMoIds.has(candidate.id)) {
+            continue;
+        }
         try {
             const res = await reconcileWorkOrderQuantitiesForMo(client, candidate.id, {
                 parsedJobSummary: resolvedJobSummary,

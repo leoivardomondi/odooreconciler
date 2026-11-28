@@ -111,16 +111,23 @@ async function syncPendingProcessesFromOdoo(force = false) {
                 mo.name,
             ]).filter(Boolean))];
         const soPartnerMap = new Map();
+        const cancelledSoOrigins = new Set();
         if (originNames.length > 0) {
             const soRecords = await client.searchReadRecords('sale.order', {
                 domain: [
                     ['company_id', '=', targetCompanyId],
                     ['name', 'in', originNames],
                 ],
-                fields: ['name', 'partner_id'],
+                fields: ['name', 'state', 'partner_id'],
                 limit: 500,
             });
             for (const so of soRecords) {
+                if (String(so.state || '').toLowerCase() === 'cancel') {
+                    cancelledSoOrigins.add(so.name.trim().toUpperCase());
+                    const cleanCancelled = (0, poJobSummaryAuditService_1.extractSoNameFromOrigin)(so.name);
+                    if (cleanCancelled)
+                        cancelledSoOrigins.add(cleanCancelled.trim().toUpperCase());
+                }
                 if (so.partner_id && Array.isArray(so.partner_id)) {
                     const pId = so.partner_id[0];
                     const pName = so.partner_id[1];
@@ -128,6 +135,7 @@ async function syncPendingProcessesFromOdoo(force = false) {
                         const entry = {
                             partnerId: pId,
                             partnerName: pName,
+                            state: so.state,
                         };
                         soPartnerMap.set(so.name, entry);
                         soPartnerMap.set(so.name.trim(), entry);
@@ -141,8 +149,16 @@ async function syncPendingProcessesFromOdoo(force = false) {
                 }
             }
         }
+        // Filter out unstarted confirmed MOs whose parent Sales Order was cancelled in Odoo
+        // (prevents ghost MOs from cancelled SOs demanding duplicate boards on /shop-floor/boards).
+        const filteredAllMOs = allMOs.filter((mo) => {
+            if (String(mo.state || '').toLowerCase() !== 'confirmed')
+                return true;
+            const originKey = String((0, poJobSummaryAuditService_1.extractSoNameFromOrigin)(mo.origin) || mo.origin || '').trim().toUpperCase();
+            return !originKey || !cancelledSoOrigins.has(originKey);
+        });
         // 3. Fetch raw component moves for all active and recently closed MOs
-        const moIds = allMOs.map(mo => mo.id);
+        const moIds = filteredAllMOs.map(mo => mo.id);
         const rawMoves = await client.getBulkManufacturingOrderComponents(moIds);
         // 4. Filter to board components
         const boardMoves = rawMoves.filter(m => {

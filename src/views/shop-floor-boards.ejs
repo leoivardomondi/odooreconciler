@@ -85,6 +85,66 @@
         display: block;
       }
 
+      /* Clean single-line Fill Form buttons & non-overlapping Board Needed cards */
+      .auto-fill-stock-btn {
+        white-space: nowrap !important;
+        flex-shrink: 0 !important;
+        line-height: 1.2 !important;
+        min-height: 32px !important;
+        padding: 0.32rem 0.78rem !important;
+      }
+
+      .stock-alert-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 0.65rem;
+      }
+
+      .stock-alert-title-wrap {
+        min-width: 0;
+        flex: 1 1 auto;
+        line-height: 1.3;
+      }
+
+      .stock-alert-badges {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.35rem;
+        margin-top: 0.35rem;
+      }
+
+      .stock-alert-badges .badge {
+        white-space: nowrap;
+      }
+
+      .stock-closed-banner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.45rem 0.65rem;
+        background: #fee2e2;
+        border: 1px solid #f87171;
+        border-radius: 0.65rem;
+        padding: 0.45rem 0.7rem;
+        margin-bottom: 0.55rem;
+        font-size: 0.75rem;
+        line-height: 1.3;
+      }
+
+      .stock-closed-banner__text {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.4rem;
+        flex: 1 1 180px;
+        min-width: 0;
+        font-weight: 700;
+        color: #b91c1c;
+        text-align: left;
+      }
+
       /* Responsive Mobile Layout (Samsung Galaxy A16 / 384px - 412px Viewports) */
       @media (max-width: 575.98px) {
         main.container {
@@ -474,8 +534,8 @@
                         <span>⏳ Logged · Syncing to Odoo...</span>
                       </span>
                     <% } else { %>
-                      <button type="button" class="btn btn-sm text-white fw-bold px-3 py-1 rounded-pill auto-fill-stock-btn d-inline-flex align-items-center gap-1 shadow-sm"
-                        style="background:#16a34a;border:1px solid #15803d;font-size:0.78rem;box-shadow:0 2px 6px rgba(22,163,74,0.3);cursor:pointer;"
+                      <button type="button" class="btn btn-sm text-white fw-bold px-3 py-1 rounded-pill auto-fill-stock-btn d-inline-flex align-items-center gap-1 shadow-sm flex-shrink-0 text-nowrap"
+                        style="background:#16a34a;border:1px solid #15803d;font-size:0.78rem;line-height:1.2;white-space:nowrap;box-shadow:0 2px 6px rgba(22,163,74,0.3);cursor:pointer;"
                         data-client="<%= client %>"
                         data-partner-id="<%= item.partnerId || '' %>"
                         data-component="<%= item.component %>"
@@ -486,7 +546,7 @@
                         data-mo-id="<%= item.moId || '' %>"
                         data-mo-name="<%= item.moName || '' %>"
                         title="Fill form with <%= client %> and <%= item.component %> (<%= item.qtyNeeded %> boards)">
-                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5" style="flex-shrink:0;"><polyline points="20 6 9 17 4 12"/></svg>
                         <span>Fill Form</span>
                       </button>
                     <% } %>
@@ -513,60 +573,43 @@
                                                                     ? 'opacity: 0.78;' : '' %>">
 
                                                                     <% if (item.isMoClosed) { %>
-                                                                      <div
-                                                                        class="alert alert-danger py-1.5 px-2.5 mb-2 rounded-3 d-flex align-items-center justify-content-between gap-2 border-danger shadow-sm"
-                                                                        style="background:#fee2e2;border:1px solid #f87171;font-size:0.78rem;">
-                                                                        <div
-                                                                          class="d-flex align-items-center gap-1.5 fw-bold text-danger">
-                                                                          <svg viewBox="0 0 24 24" width="15"
-                                                                            height="15" fill="none"
-                                                                            stroke="currentColor" stroke-width="2.5">
-                                                                            <path
-                                                                              d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-                                                                            <line x1="12" y1="9" x2="12" y2="13" />
-                                                                            <line x1="12" y1="17" x2="12.01" y2="17" />
-                                                                          </svg>
-                                                                          <span>🚨 WORK ORDER CLOSED BUT STOCK NOT YET
-                                                                            LOGGED</span>
+                                                                      <div class="stock-closed-banner shadow-sm">
+                                                                        <div class="stock-closed-banner__text">
+                                                                          <span aria-hidden="true">🚨</span>
+                                                                          <span>WORK ORDER CLOSED BUT STOCK NOT YET LOGGED</span>
                                                                         </div>
                                                                         <span
-                                                                          class="badge bg-danger text-white px-2 py-0.5 rounded-pill fw-bold"
-                                                                          style="font-size:0.68rem;">Action
-                                                                          Required</span>
+                                                                          class="badge bg-danger text-white px-2 py-1 rounded-pill fw-bold flex-shrink-0 text-nowrap"
+                                                                          style="font-size:0.68rem;">Action Required</span>
                                                                       </div>
                                                                       <% } %>
 
-                                                                        <div
-                                                                          class="d-flex justify-content-between align-items-center gap-2">
-                                                                          <div class="d-flex align-items-center gap-2">
-                                                                            <span class="fw-bold"
+                                                                        <div class="stock-alert-header">
+                                                                          <div class="stock-alert-title-wrap">
+                                                                            <span class="fw-bold d-inline"
                                                                               style="color:<%= item.isMoClosed ? '#b91c1c' : '#c2410c' %>">
                                                                               <%= item.component %>
                                                                             </span>
                                                                             <% if (item.isSyncing) { %>
                                                                               <span
-                                                                                class="badge rounded-pill bg-warning-subtle text-warning-emphasis border border-warning-subtle px-2 py-0.5"
+                                                                                class="badge rounded-pill bg-warning-subtle text-warning-emphasis border border-warning-subtle px-2 py-0.5 ms-1"
                                                                                 style="font-size: 0.68rem;">
                                                                                 Syncing <%= item.syncingQty ? '(' +
                                                                                   item.syncingQty + ')' : '' %>
                                                                               </span>
                                                                               <% } %>
-                                                                          </div>
-                                                                          <div
-                                                                            class="d-flex align-items-center gap-2 action-container">
-                                                                            <% if (item.isSyncing) { %>
-                                                                              <span
-                                                                                class="badge rounded-pill d-inline-flex align-items-center gap-1.5 px-2.5 py-1 fw-semibold text-warning-emphasis border border-warning-subtle bg-white"
-                                                                                style="font-size: 0.72rem;">
+                                                                            <div class="stock-alert-badges action-badges-container">
+                                                                              <% if (item.isSyncing) { %>
                                                                                 <span
-                                                                                  class="spinner-border spinner-border-sm text-warning"
-                                                                                  role="status"
-                                                                                  style="width: 10px; height: 10px; border-width: 1.5px;"></span>
-                                                                                🔒 Locked · In Odoo Queue
-                                                                              </span>
-                                                                              <% } else { %>
-                                                                                <% if (item.qtyReserved &&
-                                                                                  item.qtyReserved> 0) { %>
+                                                                                  class="badge rounded-pill d-inline-flex align-items-center gap-1 px-2.5 py-1 fw-semibold text-warning-emphasis border border-warning-subtle bg-white"
+                                                                                  style="font-size: 0.72rem;">
+                                                                                  <span
+                                                                                    class="spinner-border spinner-border-sm text-warning"
+                                                                                    role="status"
+                                                                                    style="width: 10px; height: 10px; border-width: 1.5px;"></span>
+                                                                                  🔒 Locked · In Odoo Queue
+                                                                                </span>
+                                                                                <% } else if (item.qtyReserved && item.qtyReserved > 0) { %>
                                                                                   <span
                                                                                     class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill fw-bold">Balance:
                                                                                     <%= item.qtyNeeded %> needed</span>
@@ -583,32 +626,35 @@
                                                                                       class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill <%= item.isMoClosed ? 'border-danger text-danger fw-bold' : '' %>">Need:
                                                                                       <%= item.qtyNeeded %></span>
                                                                                     <% } %>
-                                                                                      <% if (items.length> 1) { %>
-                                                                                        <button type="button"
-                                                                                          class="btn btn-sm text-white fw-bold px-2.5 py-0.5 rounded-pill auto-fill-stock-btn d-inline-flex align-items-center gap-1 shadow-sm"
-                                                                                          style="background:#16a34a;border:1px solid #15803d;font-size:0.72rem;box-shadow:0 2px 6px rgba(22,163,74,0.3);cursor:pointer;"
-                                                                                          data-client="<%= client %>"
-                                                                                          data-partner-id="<%= item.partnerId || '' %>"
-                                                                                          data-component="<%= item.component %>"
-                                                                                          data-product-id="<%= item.productId || '' %>"
-                                                                                          data-qty="<%= item.qtyNeeded %>"
-                                                                                          data-total-needed="<%= item.totalNeeded || '' %>"
-                                                                                          data-qty-reserved="<%= item.qtyReserved || '' %>"
-                                                                                          data-mo-id="<%= item.moId || '' %>"
-                                                                                          data-mo-name="<%= item.moName || '' %>"
-                                                                                          title="Fill form with <%= item.component %> (<%= item.qtyNeeded %> boards)">
-                                                                                          <svg viewBox="0 0 24 24"
-                                                                                            width="11" height="11"
-                                                                                            fill="none"
-                                                                                            stroke="currentColor"
-                                                                                            stroke-width="2.5">
-                                                                                            <polyline
-                                                                                              points="20 6 9 17 4 12" />
-                                                                                          </svg>
-                                                                                          <span>Fill Form</span>
-                                                                                        </button>
-                                                                                        <% } %>
-                                                                                          <% } %>
+                                                                            </div>
+                                                                          </div>
+                                                                          <div class="d-flex align-items-center gap-2 action-container flex-shrink-0">
+                                                                            <% if (!item.isSyncing && items.length > 1) { %>
+                                                                              <button type="button"
+                                                                                class="btn btn-sm text-white fw-bold rounded-pill auto-fill-stock-btn d-inline-flex align-items-center gap-1 shadow-sm flex-shrink-0 text-nowrap"
+                                                                                style="background:#16a34a;border:1px solid #15803d;font-size:0.74rem;box-shadow:0 2px 6px rgba(22,163,74,0.3);cursor:pointer;"
+                                                                                data-client="<%= client %>"
+                                                                                data-partner-id="<%= item.partnerId || '' %>"
+                                                                                data-component="<%= item.component %>"
+                                                                                data-product-id="<%= item.productId || '' %>"
+                                                                                data-qty="<%= item.qtyNeeded %>"
+                                                                                data-total-needed="<%= item.totalNeeded || '' %>"
+                                                                                data-qty-reserved="<%= item.qtyReserved || '' %>"
+                                                                                data-mo-id="<%= item.moId || '' %>"
+                                                                                data-mo-name="<%= item.moName || '' %>"
+                                                                                title="Fill form with <%= item.component %> (<%= item.qtyNeeded %> boards)">
+                                                                                <svg viewBox="0 0 24 24"
+                                                                                  width="12" height="12"
+                                                                                  fill="none"
+                                                                                  stroke="currentColor"
+                                                                                  stroke-width="2.5"
+                                                                                  style="flex-shrink:0;">
+                                                                                  <polyline
+                                                                                    points="20 6 9 17 4 12" />
+                                                                                </svg>
+                                                                                <span>Fill Form</span>
+                                                                              </button>
+                                                                              <% } %>
                                                                           </div>
                                                                         </div>
                                                                         <div class="text-muted mt-1"
@@ -3416,12 +3462,16 @@
                       itemEl.classList.add('item-undone');
                       itemEl.style.opacity = '1';
 
+                      var badgesContainer = itemEl.querySelector('.action-badges-container');
+                      if (badgesContainer) {
+                        badgesContainer.innerHTML =
+                          '<span class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill fw-bold">Need: ' + newMissing + '</span>';
+                      }
                       var actionContainer = itemEl.querySelector('.action-container');
                       if (actionContainer) {
                         actionContainer.innerHTML =
-                          '<span class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill fw-bold">Needed: ' + newMissing + '</span> ' +
-                          '<button type="button" class="btn btn-sm text-white fw-bold px-3 py-1 rounded-pill auto-fill-stock-btn d-inline-flex align-items-center gap-1 shadow-sm" ' +
-                          'style="background:#16a34a;border:1px solid #15803d;font-size:0.78rem;box-shadow:0 2px 6px rgba(22,163,74,0.3);cursor:pointer;" ' +
+                          '<button type="button" class="btn btn-sm text-white fw-bold rounded-pill auto-fill-stock-btn d-inline-flex align-items-center gap-1 shadow-sm flex-shrink-0 text-nowrap" ' +
+                          'style="background:#16a34a;border:1px solid #15803d;font-size:0.74rem;box-shadow:0 2px 6px rgba(22,163,74,0.3);cursor:pointer;" ' +
                           'data-client="' + (itemEl.getAttribute('data-client') || '') + '" ' +
                           'data-partner-id="' + pId + '" ' +
                           'data-component="' + (itemEl.getAttribute('data-component') || '') + '" ' +
@@ -3430,7 +3480,7 @@
                           'data-total-needed="' + totalNeeded + '" ' +
                           'data-qty-reserved="' + newReserved + '" ' +
                           'title="Fill form with ' + newMissing + ' boards">' +
-                          '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>' +
+                          '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" style="flex-shrink:0;"><polyline points="20 6 9 17 4 12"/></svg>' +
                           '<span>Fill Form</span>' +
                           '</button>';
                       }
@@ -3917,13 +3967,17 @@
                       itemEl.classList.remove('item-syncing-locked');
                       itemEl.style.opacity = '1';
 
+                      var badgesContainer = itemEl.querySelector('.action-badges-container');
+                      if (badgesContainer) {
+                        badgesContainer.innerHTML =
+                          '<span class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill fw-bold">Balance: ' + newBalance + ' needed</span>' +
+                          '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle rounded-pill" style="font-size:0.68rem;">' + newReserved + ' of ' + totalNeeded + ' logged</span>';
+                      }
                       var actionContainer = itemEl.querySelector('.action-container');
                       if (actionContainer) {
                         actionContainer.innerHTML =
-                          '<span class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill fw-bold">Balance: ' + newBalance + ' needed</span> ' +
-                          '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle rounded-pill" style="font-size:0.68rem;">' + newReserved + ' of ' + totalNeeded + ' logged</span> ' +
-                          '<button type="button" class="btn btn-sm text-white fw-bold px-2.5 py-0.5 rounded-pill auto-fill-stock-btn d-inline-flex align-items-center gap-1 shadow-sm" ' +
-                          'style="background:#16a34a;border:1px solid #15803d;font-size:0.72rem;box-shadow:0 2px 6px rgba(22,163,74,0.3);cursor:pointer;" ' +
+                          '<button type="button" class="btn btn-sm text-white fw-bold rounded-pill auto-fill-stock-btn d-inline-flex align-items-center gap-1 shadow-sm flex-shrink-0 text-nowrap" ' +
+                          'style="background:#16a34a;border:1px solid #15803d;font-size:0.74rem;box-shadow:0 2px 6px rgba(22,163,74,0.3);cursor:pointer;" ' +
                           'data-client="' + (itemEl.getAttribute('data-client') || '') + '" ' +
                           'data-partner-id="' + pId + '" ' +
                           'data-component="' + (itemEl.getAttribute('data-component') || '') + '" ' +
@@ -3932,7 +3986,7 @@
                           'data-total-needed="' + totalNeeded + '" ' +
                           'data-qty-reserved="' + newReserved + '" ' +
                           'title="Fill form with remaining balance of ' + newBalance + ' boards">' +
-                          '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>' +
+                          '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" style="flex-shrink:0;"><polyline points="20 6 9 17 4 12"/></svg>' +
                           '<span>Fill Form</span>' +
                           '</button>';
                       }
