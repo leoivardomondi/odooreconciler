@@ -4170,6 +4170,14 @@ async function handleAdvanceMo(req, res) {
                     sharedMoEntry.freshUntil = 0;
                 }
                 exports.shopFloorCache.clearPrefix('shop-floor-dashboard:');
+                await (0, logService_1.logEvent)('info', `Shop Floor: work order ${action}`, {
+                    moId,
+                    action,
+                    isResuming,
+                    operatorName: actorName,
+                    operatorId: employeeId || null,
+                    operatorEmail: viewedEmail || null,
+                }).catch(() => undefined);
                 const operatorTrackingWarning = action === 'start'
                     && advanceResult
                     && typeof advanceResult === 'object'
@@ -4304,7 +4312,13 @@ async function handlePauseMo(req, res) {
                     sharedMoEntry.freshUntil = 0;
                 }
                 exports.shopFloorCache.clearPrefix('shop-floor-dashboard:');
-                await (0, logService_1.logEvent)('info', 'Manufacturing order paused', { moId, actor: actorName, createBackorder });
+                await (0, logService_1.logEvent)('info', 'Manufacturing order paused', {
+                    moId,
+                    actor: actorName,
+                    operatorId: employeeId || null,
+                    operatorEmail: viewedEmail || null,
+                    createBackorder,
+                });
             }
             catch (bgErr) {
                 void (0, logService_1.logEvent)('error', 'Background pauseManufacturingOrder failed in Odoo', {

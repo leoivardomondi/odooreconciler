@@ -397,8 +397,12 @@ test('weeklyShopFloorReportService - Sharon & Candy Attendance & Board Logging E
         { id: 23, name: 'Michael Ochieng Okoth', email: 'okothmike578@gmail.com' },
       ],
       workcenterSessionsByOperatorId: new Map([
-        [6, { sessions: 8, workOrdersWorked: 5, openTimers: 0 }],
-        [5, { sessions: 3, workOrdersWorked: 2, openTimers: 1 }],
+        [6, { sessions: 8, workOrdersWorked: 5, openTimers: 0, moStarts: 8, moStops: 8 }],
+        [5, { sessions: 3, workOrdersWorked: 2, openTimers: 1, moStarts: 3, moStops: 2 }],
+      ]),
+      deliveriesByOperatorId: new Map([
+        [6, 3],
+        [5, 1],
       ]),
       boardLoggingByOperator: [
         { name: 'Onyango Bitcher Akulo', email: 'onyangoakulo@gmail.com', records: 6, boards: 30, synced: 6, failed: 0, reverted: 0, pending: 0, lastLoggedAt: '2026-11-24 14:00:00' },
@@ -434,6 +438,9 @@ test('weeklyShopFloorReportService - Sharon & Candy Attendance & Board Logging E
     assert.equal(summary.operators.length, 3); // Leoivard & Janet excluded
     assert.ok(!summary.operators.some((o) => /leoivard|janet/i.test(o.name)));
     assert.equal(summary.operators[0].name, 'Onyango Bitcher Akulo');
+    assert.equal(summary.operators[0].moStarts, 8);
+    assert.equal(summary.operators[0].moStops, 8);
+    assert.equal(summary.operators[0].deliveriesValidated, 3);
     assert.equal(summary.operators[0].knowledgeLevel, 'Advanced');
     assert.ok(summary.operators[0].usageSharePercent > 50);
     const michael = summary.operators.find((o) => o.name === 'Michael Ochieng Okoth')!;
@@ -477,7 +484,7 @@ test('weeklyShopFloorReportService - Sharon & Candy Attendance & Board Logging E
     assert.match(receiptSummary, /Reason:.*board intake logs automatically validate purchased-board receipts/i);
     assert.match(receiptSummary, /assistants\/helpers/i);
 
-    assert.equal(getWeeklyReportCacheKey('2026-11-18', '2026-11-24'), 'shop-floor:weekly-report-pdf:v9:2026-11-18:2026-11-24');
+    assert.equal(getWeeklyReportCacheKey('2026-11-18', '2026-11-24'), 'shop-floor:weekly-report-pdf:v10:2026-11-18:2026-11-24');
   });
 
   await t.test('summarizeSalesOrdersBillingBacklog counts Sharon & Candy uninvoiced, old unpaid, and old partially paid orders and prioritizes undone activities', () => {

@@ -47,6 +47,7 @@ const helpers_1 = require("../utils/helpers");
 const attendanceReconciliation_1 = require("../utils/attendanceReconciliation");
 const db_1 = require("../models/db");
 const pdfPieChart_1 = require("../utils/pdfPieChart");
+const operatorProfileReportService_1 = require("./operatorProfileReportService");
 const OPERATIONS_DEPARTMENT_NAME = 'Operations';
 const RECIPIENT_NAMES = ['dbadmin', 'charles', 'raphael'];
 const CLOCK_SKEW_GRACE_MS = 2 * 60 * 1000;
@@ -1521,6 +1522,10 @@ function computeOperatorSystemUsageSummary(input) {
     const rawRows = eligibleOps.map((op) => {
         const opNorm = norm(op.name);
         const wc = input.workcenterSessionsByOperatorId.get(op.id) || { sessions: 0, workOrdersWorked: 0, openTimers: 0 };
+        const closedWcSessions = Math.max(0, wc.sessions - wc.openTimers);
+        const moStarts = Math.max(wc.sessions, Number(wc.moStarts || 0));
+        const moStops = Math.max(closedWcSessions, Number(wc.moStops || 0));
+        const deliveriesValidated = Math.max(0, Number(input.deliveriesByOperatorId?.get(op.id) || 0));
         const boardRow = input.boardLoggingByOperator.find((b) => {
             const bn = norm(b.name);
             return bn === opNorm || bn.includes(opNorm) || opNorm.includes(bn);
@@ -1545,34 +1550,38 @@ function computeOperatorSystemUsageSummary(input) {
         const attendanceActions = checkIns + cleanCheckOuts;
         const emailKey = String(op.email || boardRow?.email || '').trim().toLowerCase();
         const appActivityActions = emailKey && input.appActivityByEmail ? Number(input.appActivityByEmail.get(emailKey) || 0) : 0;
-        // Total system interactions (weighted equally by real recorded system actions)
-        const totalUsageActions = wc.sessions + boardLogRecords + attendanceActions + appActivityActions;
+        // Total system interactions across MO start/stop, Deliveries validated, Board Logs, Attendance, and App logins
+        const moStartStopActions = moStarts + moStops;
+        const totalUsageActions = moStartStopActions + deliveriesValidated + boardLogRecords + attendanceActions + appActivityActions;
         // Knowledge / Proficiency Score (0-100):
-        // Measures how broadly and accurately the operator uses the system:
-        // - Shop Floor Work Orders (40 pts): active sessions + timer discipline
-        // - Board Intake Logging (35 pts): active logs + clean sync accuracy (reallocated if excluded from board logs)
-        // - Attendance & Portal Discipline (25 pts): check-in + clean check-out + app usage
-        const sfUsagePts = wc.sessions > 0
-            ? Math.min(25, Math.round((Math.min(wc.sessions, 6) / 6) * 25))
+        // - MO Start & Stop (35 pts): start volume (up to 20) + clean stop discipline (up to 15)
+        // - Deliveries Validated (15 pts): outgoing delivery validation (up to 15 at >= 3 deliveries)
+        // - Board Intake Logging (30 pts): active logs (up to 18) + clean sync accuracy (up to 12)
+        // - Attendance & Portal Discipline (20 pts): clean check-outs (up to 14) + portal activity (up to 6)
+        const sfUsagePts = moStarts > 0
+            ? Math.min(20, Math.round((Math.min(moStarts, 6) / 6) * 20))
             : 0;
-        const sfCleanRatio = wc.sessions > 0 ? Math.max(0, (wc.sessions - wc.openTimers) / wc.sessions) : 0;
-        const sfDisciplinePts = wc.sessions > 0 ? Math.round(sfCleanRatio * 15) : 0;
-        const sfScore = sfUsagePts + sfDisciplinePts; // max 40
+        const sfCleanRatio = moStarts > 0 ? Math.min(1, Math.max(0, moStops / moStarts)) : 0;
+        const sfDisciplinePts = moStarts > 0 ? Math.round(sfCleanRatio * 15) : 0;
+        const sfScore = sfUsagePts + sfDisciplinePts; // max 35
+        const deliveryScore = deliveriesValidated > 0
+            ? Math.min(15, Math.round((Math.min(deliveriesValidated, 3) / 3) * 15))
+            : 0; // max 15
         const blUsagePts = boardLogRecords > 0
-            ? Math.min(20, Math.round((Math.min(boardLogRecords, 5) / 5) * 20))
+            ? Math.min(18, Math.round((Math.min(boardLogRecords, 5) / 5) * 18))
             : 0;
         const blAccuracy = boardLogRecords > 0
             ? Math.max(0, (boardLogSynced - boardLogReverted) / boardLogRecords)
             : 0;
-        const blQualityPts = boardLogRecords > 0 ? Math.round(blAccuracy * 15) : 0;
-        const blScore = blUsagePts + blQualityPts; // max 35
+        const blQualityPts = boardLogRecords > 0 ? Math.round(blAccuracy * 12) : 0;
+        const blScore = blUsagePts + blQualityPts; // max 30
         const attRatio = expectedDays > 0 ? Math.min(1, cleanCheckOuts / expectedDays) : (cleanCheckOuts > 0 ? 1 : 0);
-        const attPts = Math.round(attRatio * 18);
-        const portalPts = appActivityActions > 0 ? Math.min(7, Math.round((Math.min(appActivityActions, 5) / 5) * 7)) : (checkIns > 0 ? 3 : 0);
-        const attAndPortalScore = Math.min(25, attPts + portalPts); // max 25
+        const attPts = Math.round(attRatio * 14);
+        const portalPts = appActivityActions > 0 ? Math.min(6, Math.round((Math.min(appActivityActions, 5) / 5) * 6)) : (checkIns > 0 ? 3 : 0);
+        const attAndPortalScore = Math.min(20, attPts + portalPts); // max 20
         const knowledgeScore = excludedFromBoards
-            ? Math.min(100, Math.round(((sfScore + attAndPortalScore) / 65) * 100))
-            : Math.min(100, sfScore + blScore + attAndPortalScore);
+            ? Math.min(100, Math.round(((sfScore + deliveryScore + attAndPortalScore) / 70) * 100))
+            : Math.min(100, sfScore + deliveryScore + blScore + attAndPortalScore);
         const knowledgeLevel = knowledgeScore >= 80
             ? 'Advanced'
             : knowledgeScore >= 60
@@ -1584,7 +1593,10 @@ function computeOperatorSystemUsageSummary(input) {
             id: op.id,
             name: op.name,
             shopFloorSessions: wc.sessions,
+            moStarts,
+            moStops,
             workOrdersWorked: wc.workOrdersWorked,
+            deliveriesValidated,
             boardLogRecords,
             attendanceActions,
             appActivityActions,
@@ -1603,7 +1615,7 @@ function computeOperatorSystemUsageSummary(input) {
         .sort((a, b) => b.totalUsageActions - a.totalUsageActions || b.knowledgeScore - a.knowledgeScore || a.name.localeCompare(b.name));
     let insightNote;
     if (!operators.length || totalTeamActions === 0) {
-        insightNote = 'SYSTEM KNOWLEDGE INSIGHT: No system usage actions were recorded for Operations operators in this period. Conduct hands-on refresher training on Shop Floor timers, Board Logs, and Attendance.';
+        insightNote = 'SYSTEM KNOWLEDGE INSIGHT: No system usage actions were recorded for Operations operators in this period. Conduct hands-on refresher training on MO Start/Stop timers, Deliveries validation, Board Logs, and Attendance.';
     }
     else {
         const leaders = operators.filter((o) => o.knowledgeScore >= 60).slice(0, 2);
@@ -1612,7 +1624,7 @@ function computeOperatorSystemUsageSummary(input) {
             ? `Strongest system command: ${leaders.map((l) => `${l.name} (${l.usageSharePercent}% usage share, ${l.knowledgeScore}% knowledge)`).join(' and ')}.`
             : `Highest usage share: ${operators[0].name} (${operators[0].usageSharePercent}% of team actions).`;
         const trainingText = needsTraining.length
-            ? ` Coaching / training recommended for ${needsTraining.map((n) => `${n.name} (${n.knowledgeScore}%)`).join(', ')} to improve consistent system adoption.`
+            ? ` Coaching / training recommended for ${needsTraining.map((n) => `${n.name} (${n.knowledgeScore}%)`).join(', ')} to improve consistent system adoption across MO start/stop, deliveries, and board logs.`
             : ' All tracked operators demonstrated active system usage across the period.';
         insightNote = `SYSTEM KNOWLEDGE INSIGHT: ${leaderText}${trainingText}`;
     }
@@ -1795,15 +1807,17 @@ async function buildWeeklyShopFloorReport(scope) {
         };
     });
     const salesTeamAttendance = summarizeNamedStaffAttendance(salesStaff, allAttendanceRecords, dates, reportStart, reportEnd);
-    // Batch fetch workcenter productivity sessions + portal activity for System Usage & Knowledge Pie Graph
+    // Batch fetch workcenter productivity sessions, deliveries validated, MO start/stop logs, and portal activity
     const operatorIds = operators.map((o) => o.id).filter((id) => id > 0);
-    const [wcProductivityRows, appActivityRows] = await Promise.all([
+    const rangeStartUtc = `${reportStart} 00:00:00`;
+    const rangeEndUtc = `${reportEnd} 23:59:59`;
+    const [wcProductivityRows, appActivityRows, deliveryJobs, shopFloorActionLogs, odooCompletedDeliveries] = await Promise.all([
         operatorIds.length > 0
             ? client.searchReadRecords('mrp.workcenter.productivity', {
                 domain: [
                     ['employee_id', 'in', operatorIds],
-                    ['date_start', '>=', `${reportStart} 00:00:00`],
-                    ['date_start', '<=', `${reportEnd} 23:59:59`],
+                    ['date_start', '>=', rangeStartUtc],
+                    ['date_start', '<=', rangeEndUtc],
                 ],
                 fields: ['id', 'employee_id', 'workorder_id', 'date_end'],
                 limit: 1000,
@@ -1812,8 +1826,48 @@ async function buildWeeklyShopFloorReport(scope) {
         (0, db_1.queryAll)(`SELECT LOWER(email) as email, COUNT(*) as cnt
        FROM auth_login_events
        WHERE success = 1 AND created_at >= ? AND created_at <= ?
-       GROUP BY LOWER(email)`, [`${reportStart} 00:00:00`, `${reportEnd} 23:59:59`]).catch(() => []),
+       GROUP BY LOWER(email)`, [rangeStartUtc, rangeEndUtc]).catch(() => []),
+        (0, db_1.queryAll)(`SELECT picking_id, actor_name, actor_email, completed_at, created_at
+       FROM shop_floor_validation_jobs
+       WHERE job_type = 'delivery'
+         AND status = 'completed'
+         AND COALESCE(completed_at, updated_at, created_at) >= ?
+         AND COALESCE(completed_at, updated_at, created_at) <= ?`, [rangeStartUtc, rangeEndUtc]).catch(() => []),
+        (0, db_1.queryAll)(`SELECT message, context_json, created_at
+       FROM logs
+       WHERE message IN (
+         'Odoo delivery validated',
+         'Odoo delivery validated in background FIFO',
+         'Public Shop Floor: work order start',
+         'Public Shop Floor: work order pause',
+         'Public Shop Floor: work order finish',
+         'Shop Floor: work order start',
+         'Shop Floor: work order finish',
+         'Manufacturing order paused'
+       )
+         AND created_at >= ?
+         AND created_at <= ?
+       ORDER BY created_at DESC`, [rangeStartUtc, rangeEndUtc]).catch(() => []),
+        client.getCompletedDeliveriesInRange(rangeStartUtc, rangeEndUtc, warehouseId || undefined).catch(() => []),
     ]);
+    const operatorsWithEmail = operators.map((op) => {
+        const normOp = op.name.toLowerCase().replace(/\s+/g, ' ').trim();
+        const boardMatch = boardLoggingByOperator.find((b) => {
+            const bn = b.name.toLowerCase().replace(/\s+/g, ' ').trim();
+            return bn === normOp || bn.includes(normOp) || normOp.includes(bn);
+        });
+        return {
+            id: op.id,
+            name: op.name,
+            email: boardMatch?.email || null,
+        };
+    });
+    const deliveryAndMoLogMap = (0, operatorProfileReportService_1.collectOperatorDeliveryAndMoLogMetrics)({
+        operators: operatorsWithEmail,
+        deliveryJobs,
+        actionLogs: shopFloorActionLogs,
+        odooDeliveries: odooCompletedDeliveries,
+    });
     const wcMap = new Map();
     for (const row of wcProductivityRows) {
         const empId = Array.isArray(row.employee_id) ? Number(row.employee_id[0]) : Number(row.employee_id || 0);
@@ -1830,17 +1884,31 @@ async function buildWeeklyShopFloorReport(scope) {
         wcMap.set(empId, entry);
     }
     const workcenterSessionsByOperatorId = new Map();
-    wcMap.forEach((v, k) => {
-        workcenterSessionsByOperatorId.set(k, { sessions: v.sessions, workOrdersWorked: v.woSet.size, openTimers: v.openTimers });
-    });
+    const deliveriesByOperatorId = new Map();
+    for (const op of operatorsWithEmail) {
+        const wc = wcMap.get(op.id);
+        const logStats = deliveryAndMoLogMap.get(op.id);
+        const sessions = wc?.sessions || 0;
+        const openTimers = wc?.openTimers || 0;
+        const closedTimers = Math.max(0, sessions - openTimers);
+        workcenterSessionsByOperatorId.set(op.id, {
+            sessions,
+            workOrdersWorked: wc?.woSet.size || 0,
+            openTimers,
+            moStarts: Math.max(sessions, logStats?.appMoStarts || 0),
+            moStops: Math.max(closedTimers, logStats?.appMoStops || 0),
+        });
+        deliveriesByOperatorId.set(op.id, logStats?.deliveriesValidated || 0);
+    }
     const appActivityByEmail = new Map();
     for (const row of appActivityRows) {
         if (row.email)
             appActivityByEmail.set(String(row.email).trim().toLowerCase(), Number(row.cnt || 0));
     }
     const operatorSystemUsage = computeOperatorSystemUsageSummary({
-        operators,
+        operators: operatorsWithEmail,
         workcenterSessionsByOperatorId,
+        deliveriesByOperatorId,
         boardLoggingByOperator,
         attendance,
         appActivityByEmail,
@@ -2228,7 +2296,7 @@ async function renderWeeklyShopFloorReportPdf(reportInput, scope) {
     const pieRowCount = Math.max(4, systemUsageSummary.operators.length);
     const pieCardHeight = Math.max(156, 26 + pieRowCount * 24 + 14);
     ensureSpace(pieCardHeight + 90);
-    section('System usage & knowledge per operator', `Visual share of total system interactions (Shop Floor work-order timers, Board Intake logs, Attendance check-in/out, and portal activity) from ${report.start} to ${report.end}, paired with each operator's system proficiency level.`);
+    section('System usage & knowledge per operator', `Visual share of total system interactions (MO Start & Stop actions, Deliveries validated, Board Intake logs, Attendance check-in/out, and portal activity) from ${report.start} to ${report.end}, paired with each operator's system proficiency level.`);
     const pieCardY = document.y;
     document.roundedRect(42, pieCardY, contentWidth, pieCardHeight, 8).fillAndStroke('#f8fafc', border);
     const pieSlices = systemUsageSummary.operators.map((op, idx) => {
@@ -2243,7 +2311,7 @@ async function renderWeeklyShopFloorReportPdf(reportInput, scope) {
             label: op.name,
             value: op.totalUsageActions,
             color: pdfPieChart_1.PIE_CHART_PALETTE[idx % pdfPieChart_1.PIE_CHART_PALETTE.length],
-            sublabel: `SF Timers: ${op.shopFloorSessions} · Boards: ${op.boardLogRecords} · Att: ${op.attendanceActions}${op.appActivityActions > 0 ? ` · App: ${op.appActivityActions}` : ''} (${op.totalUsageActions} total)`,
+            sublabel: `MO S/S: ${op.moStarts}/${op.moStops} · Deliv: ${op.deliveriesValidated} · Boards: ${op.boardLogRecords} · Att: ${op.attendanceActions}${op.appActivityActions > 0 ? ` · App: ${op.appActivityActions}` : ''} (${op.totalUsageActions} total)`,
             badgeText: `${op.knowledgeScore}% ${op.knowledgeLevel}`,
             badgeColor: badgePalette.color,
             badgeBg: badgePalette.bg,
@@ -2718,7 +2786,7 @@ function startWeeklyShopFloorReportInterval() {
     startWeeklyShopFloorReportWarmup();
 }
 function getWeeklyReportCacheKey(start, end) {
-    return `shop-floor:weekly-report-pdf:v9:${start}:${end}`;
+    return `shop-floor:weekly-report-pdf:v10:${start}:${end}`;
 }
 async function getOrBuildWeeklyShopFloorReportPdf(scope, options) {
     const settings = await (0, repositories_1.getSettings)();

@@ -347,8 +347,12 @@ const weeklyShopFloorReportService_1 = require("./weeklyShopFloorReportService")
                 { id: 23, name: 'Michael Ochieng Okoth', email: 'okothmike578@gmail.com' },
             ],
             workcenterSessionsByOperatorId: new Map([
-                [6, { sessions: 8, workOrdersWorked: 5, openTimers: 0 }],
-                [5, { sessions: 3, workOrdersWorked: 2, openTimers: 1 }],
+                [6, { sessions: 8, workOrdersWorked: 5, openTimers: 0, moStarts: 8, moStops: 8 }],
+                [5, { sessions: 3, workOrdersWorked: 2, openTimers: 1, moStarts: 3, moStops: 2 }],
+            ]),
+            deliveriesByOperatorId: new Map([
+                [6, 3],
+                [5, 1],
             ]),
             boardLoggingByOperator: [
                 { name: 'Onyango Bitcher Akulo', email: 'onyangoakulo@gmail.com', records: 6, boards: 30, synced: 6, failed: 0, reverted: 0, pending: 0, lastLoggedAt: '2026-11-24 14:00:00' },
@@ -383,6 +387,9 @@ const weeklyShopFloorReportService_1 = require("./weeklyShopFloorReportService")
         strict_1.default.equal(summary.operators.length, 3); // Leoivard & Janet excluded
         strict_1.default.ok(!summary.operators.some((o) => /leoivard|janet/i.test(o.name)));
         strict_1.default.equal(summary.operators[0].name, 'Onyango Bitcher Akulo');
+        strict_1.default.equal(summary.operators[0].moStarts, 8);
+        strict_1.default.equal(summary.operators[0].moStops, 8);
+        strict_1.default.equal(summary.operators[0].deliveriesValidated, 3);
         strict_1.default.equal(summary.operators[0].knowledgeLevel, 'Advanced');
         strict_1.default.ok(summary.operators[0].usageSharePercent > 50);
         const michael = summary.operators.find((o) => o.name === 'Michael Ochieng Okoth');
@@ -423,7 +430,7 @@ const weeklyShopFloorReportService_1 = require("./weeklyShopFloorReportService")
         strict_1.default.match(receiptSummary, /29 purchased-board receipt\(s\) need validation; 77 of 141 eligible MO\(s\) created in the period were completed by 2026-11-28 \(55%\)\./);
         strict_1.default.match(receiptSummary, /Reason:.*board intake logs automatically validate purchased-board receipts/i);
         strict_1.default.match(receiptSummary, /assistants\/helpers/i);
-        strict_1.default.equal((0, weeklyShopFloorReportService_1.getWeeklyReportCacheKey)('2026-11-18', '2026-11-24'), 'shop-floor:weekly-report-pdf:v9:2026-11-18:2026-11-24');
+        strict_1.default.equal((0, weeklyShopFloorReportService_1.getWeeklyReportCacheKey)('2026-11-18', '2026-11-24'), 'shop-floor:weekly-report-pdf:v10:2026-11-18:2026-11-24');
     });
     await t.test('summarizeSalesOrdersBillingBacklog counts Sharon & Candy uninvoiced, old unpaid, and old partially paid orders and prioritizes undone activities', () => {
         const backlog = (0, weeklyShopFloorReportService_1.summarizeSalesOrdersBillingBacklog)({

@@ -4353,6 +4353,38 @@ class OdooClient {
         await this.populatePickingValidationMetadata(pickingId, actorEmail);
         return result;
     }
+    async getCompletedDeliveriesInRange(startUtc, endUtc, warehouseId, limit = 400) {
+        const operatorField = await this.getOperatorOnlineFieldName('stock.picking').catch(() => null);
+        const domain = [
+            ['picking_type_code', '=', 'outgoing'],
+            ['state', '=', 'done'],
+            ['date_done', '>=', startUtc],
+            ['date_done', '<=', endUtc],
+        ];
+        if (warehouseId && Number.isFinite(warehouseId) && warehouseId > 0) {
+            domain.push(['picking_type_id.warehouse_id', '=', warehouseId]);
+        }
+        const fields = ['id', 'name', 'origin', 'partner_id', 'date_done', 'user_id', 'write_uid'];
+        if (operatorField && !fields.includes(operatorField)) {
+            fields.push(operatorField);
+        }
+        const pickings = await this.searchReadRecords('stock.picking', {
+            domain,
+            fields,
+            limit,
+            order: 'date_done desc, id desc',
+        }).catch(() => []);
+        return pickings.map((p) => ({
+            id: Number(p.id),
+            name: String(p.name || `DEL-${p.id}`),
+            origin: String(p.origin || ''),
+            partnerName: Array.isArray(p.partner_id) ? String(p.partner_id[1] || '') : '',
+            dateDone: String(p.date_done || ''),
+            operatorOnline: operatorField && p[operatorField] ? String(p[operatorField]).trim() : '',
+            userName: Array.isArray(p.user_id) ? String(p.user_id[1] || '').trim() : '',
+            writeUserName: Array.isArray(p.write_uid) ? String(p.write_uid[1] || '').trim() : '',
+        }));
+    }
     async checkManufacturingOrderWorkcenterPermission(moId, action, employeeId) {
         if (!employeeId || !Number.isSafeInteger(employeeId) || employeeId <= 0) {
             return {

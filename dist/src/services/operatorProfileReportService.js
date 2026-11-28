@@ -5,6 +5,8 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.LEOIVARD_REPORT_EMAIL = exports.CORE_OPERATOR_IDS = void 0;
 exports.computeOperatorMasteryScores = computeOperatorMasteryScores;
+exports.actorMatchesOperator = actorMatchesOperator;
+exports.collectOperatorDeliveryAndMoLogMetrics = collectOperatorDeliveryAndMoLogMetrics;
 exports.buildOperatorProfileReport = buildOperatorProfileReport;
 exports.renderOperatorProfilePdf = renderOperatorProfilePdf;
 exports.sendOperatorProfileReport = sendOperatorProfileReport;
@@ -16,6 +18,7 @@ const odooClient_1 = require("./odooClient");
 const mailTransport_1 = require("./mailTransport");
 const logService_1 = require("./logService");
 const env_1 = require("../utils/env");
+const helpers_1 = require("../utils/helpers");
 const shopFloorReporting_1 = require("../utils/shopFloorReporting");
 const attendanceReconciliation_1 = require("../utils/attendanceReconciliation");
 const pdfPieChart_1 = require("../utils/pdfPieChart");
@@ -73,26 +76,34 @@ function slugifyName(name) {
 }
 function computeOperatorMasteryScores(input) {
     const closedSessions = Math.max(0, input.sessionsCount - input.openTimersCount);
-    const timerDisciplineRate = input.sessionsCount > 0
-        ? Math.round((closedSessions / input.sessionsCount) * 100)
+    const moStarts = Math.max(input.sessionsCount, Number(input.moStartsCount || 0));
+    const moStops = Math.max(closedSessions, Number(input.moStopsCount || 0));
+    const timerDisciplineRate = moStarts > 0
+        ? Math.min(100, Math.round((Math.min(moStops, moStarts) / moStarts) * 100))
         : 0;
-    // Shop Floor Mastery (0-100):
-    // - Usage volume (up to 40 pts): working on >= 5 WOs or >= 8 sessions
+    // Shop Floor MO Start & Stop Mastery (0-100):
+    // - MO Start/Work volume (up to 35 pts): working on >= 6 WOs/MOs + production hours
     // - Completion effectiveness (up to 25 pts): completed / worked ratio
-    // - Timer pause/stop discipline (up to 25 pts): cleanly closed timers
+    // - MO Start -> Stop discipline (up to 30 pts): cleanly stopped/paused timers vs starts
     // - Multi-area versatility (up to 10 pts): >= 2 work centers
-    const sfVolumePts = input.sessionsCount === 0
+    const sfVolumePts = moStarts === 0
         ? 0
-        : Math.min(40, Math.round((Math.min(input.workOrdersWorkedCount, 6) / 6) * 28 + (Math.min(input.totalProductionHours, 12) / 12) * 12));
+        : Math.min(35, Math.round((Math.min(Math.max(input.workOrdersWorkedCount, moStarts), 6) / 6) * 23 + (Math.min(input.totalProductionHours, 12) / 12) * 12));
     const sfCompletionRatio = input.workOrdersWorkedCount > 0
         ? Math.min(1, input.workOrdersCompletedCount / input.workOrdersWorkedCount)
-        : 0;
+        : (moStops > 0 && moStarts > 0 ? Math.min(1, moStops / moStarts) : 0);
     const sfCompletionPts = Math.round(sfCompletionRatio * 25);
-    const sfDisciplinePts = input.sessionsCount > 0 ? Math.round((timerDisciplineRate / 100) * 25) : 0;
+    const sfDisciplinePts = moStarts > 0 ? Math.round((timerDisciplineRate / 100) * 30) : 0;
     const sfVersatilityPts = input.workcenterCount >= 2 ? 10 : input.workcenterCount === 1 ? 6 : 0;
     const shopFloorMasteryScore = Math.min(100, sfVolumePts + sfCompletionPts + sfDisciplinePts + sfVersatilityPts);
+    // Deliveries Mastery (0-100):
+    // - Validating customer deliveries accurately in Shop Floor / Odoo (reaches 100% at >= 4 deliveries)
+    const deliveriesValidated = Math.max(0, Number(input.deliveriesValidated || 0));
+    const deliveriesMasteryScore = deliveriesValidated === 0
+        ? 0
+        : Math.min(100, Math.round((Math.min(deliveriesValidated, 4) / 4) * 100));
     // Board Log Mastery (0-100):
-    // - Active logging usage (up to 35 pts): >= 5 logs (or client match actions)
+    // - Active logging usage (up to 35 pts): >= 6 logs (or client match actions)
     // - Sync accuracy (up to 30 pts): synced / total logs (penalizes reverts/failures)
     // - Client matching (up to 20 pts): logs with client matched directly or matched via modal
     // - Metadata completeness (up to 15 pts): gate/vehicle/time filled
@@ -113,9 +124,13 @@ function computeOperatorMasteryScores(input) {
     const blClientPts = effectiveBoardActivity > 0 ? Math.round((clientMatchRate / 100) * 20) : 0;
     const blMetadataPts = input.totalLogs > 0 ? Math.round((metadataCompletenessRate / 100) * 15) : 0;
     const boardLogMasteryScore = Math.min(100, blVolumePts + blAccuracyPts + blClientPts + blMetadataPts);
+    const clampedAttendance = Math.min(100, Math.max(0, input.attendanceRate));
     const overallMasteryScore = input.excludeBoardLogs
-        ? Math.min(100, Math.round(shopFloorMasteryScore * 0.70 + Math.min(100, Math.max(0, input.attendanceRate)) * 0.30))
-        : Math.min(100, Math.round(shopFloorMasteryScore * 0.45 + boardLogMasteryScore * 0.35 + Math.min(100, Math.max(0, input.attendanceRate)) * 0.20));
+        ? Math.min(100, Math.round(shopFloorMasteryScore * 0.60 + deliveriesMasteryScore * 0.15 + clampedAttendance * 0.25))
+        : Math.min(100, Math.round(shopFloorMasteryScore * 0.45 +
+            boardLogMasteryScore * 0.30 +
+            deliveriesMasteryScore * 0.10 +
+            clampedAttendance * 0.15));
     const masteryTier = overallMasteryScore >= 85
         ? 'Master'
         : overallMasteryScore >= 70
@@ -126,6 +141,7 @@ function computeOperatorMasteryScores(input) {
     return {
         timerDisciplineRate,
         shopFloorMasteryScore,
+        deliveriesMasteryScore,
         accuracyRate,
         clientMatchRate,
         metadataCompletenessRate,
@@ -137,14 +153,17 @@ function computeOperatorMasteryScores(input) {
 function buildInsights(profile) {
     const strengths = [];
     const recommendations = [];
-    if (profile.shopFloor.sessionsCount > 0 && profile.shopFloor.timerDisciplineRate >= 90) {
-        strengths.push(`Strong Shop Floor timer discipline (${profile.shopFloor.timerDisciplineRate}% of sessions cleanly paused/stopped).`);
+    if (profile.shopFloor.moStartsCount > 0 && profile.shopFloor.timerDisciplineRate >= 90) {
+        strengths.push(`Strong MO start & stop discipline (${profile.shopFloor.moStartsCount} starts / ${profile.shopFloor.moStopsCount} clean stops — ${profile.shopFloor.timerDisciplineRate}%).`);
     }
     if (profile.shopFloor.workOrdersCompletedCount >= 3) {
-        strengths.push(`Consistent job completion: finished ${profile.shopFloor.workOrdersCompletedCount} of ${profile.shopFloor.workOrdersWorkedCount} work orders worked.`);
+        strengths.push(`Consistent job completion: finished ${profile.shopFloor.workOrdersCompletedCount} of ${profile.shopFloor.workOrdersWorkedCount} work orders across ${profile.shopFloor.distinctMosWorkedCount} MO(s).`);
     }
     if (profile.shopFloor.workcenters.length >= 2) {
         strengths.push(`Cross-trained across ${profile.shopFloor.workcenters.length} factory areas (${profile.shopFloor.workcenters.map((w) => w.workcenterName).join(', ')}).`);
+    }
+    if (profile.deliveries.validatedCount > 0) {
+        strengths.push(`Actively validated ${profile.deliveries.validatedCount} customer delivery order(s) in the system.`);
     }
     if (profile.boardLog.totalLogs > 0 && profile.boardLog.accuracyRate >= 90) {
         strengths.push(`High Board Log accuracy (${profile.boardLog.accuracyRate}% clean sync across ${profile.boardLog.totalLogs} intakes, ${profile.boardLog.totalSheets} sheets).`);
@@ -155,16 +174,19 @@ function buildInsights(profile) {
     if (profile.attendance.attendanceRate >= 90) {
         strengths.push(`Reliable shift attendance (${profile.attendance.attendanceRate}% coverage, ${profile.attendance.checkoutIntegrityRate}% clean check-outs).`);
     }
-    if (profile.shopFloor.sessionsCount === 0) {
-        recommendations.push('No Shop Floor work order timers recorded in this window — ensure the operator activates their 4-digit PIN profile and starts/pauses jobs in the Shop Floor app.');
+    if (profile.shopFloor.moStartsCount === 0) {
+        recommendations.push('No Manufacturing Order start/stop actions recorded in this window — ensure the operator uses their 4-digit PIN profile to Start, Pause, and Finish MOs in the Shop Floor app.');
     }
     else {
         if (profile.shopFloor.openTimersCount > 0) {
-            recommendations.push(`Left ${profile.shopFloor.openTimersCount} work order timer(s) open — coach on clicking Pause/Stop before breaks and end of shift.`);
+            recommendations.push(`Left ${profile.shopFloor.openTimersCount} MO timer(s) unstopped (${profile.shopFloor.moStartsCount} starts vs ${profile.shopFloor.moStopsCount} stops) — coach on clicking Pause/Stop before breaks and end of shift.`);
         }
         if (profile.shopFloor.workOrdersWorkedCount > 0 && profile.shopFloor.workOrdersCompletedCount === 0) {
-            recommendations.push('Started work orders without marking any Finished — confirm operator clicks Finish when cutting/edging completes.');
+            recommendations.push('Started manufacturing work orders without marking any Finished — confirm operator clicks Finish when cutting/edging completes.');
         }
+    }
+    if (profile.deliveries.validatedCount === 0) {
+        recommendations.push('No customer deliveries validated in this period — ensure operators releasing finished panels validate outgoing deliveries in the Shop Floor Deliveries screen.');
     }
     if (!(0, shopFloorReporting_1.isExcludedFromBoardLogs)({ name: profile.operator.name, email: profile.operator.workEmail })) {
         if (profile.boardLog.totalLogs === 0 && profile.boardLog.matchedClientActions === 0) {
@@ -186,7 +208,7 @@ function buildInsights(profile) {
         strengths.push('Operator profile is active and linked to Odoo attendance & work centers.');
     }
     if (!recommendations.length) {
-        recommendations.push('Maintain current Shop Floor and Board Log workflow standards.');
+        recommendations.push('Maintain current Shop Floor MO start/stop, Deliveries, and Board Log workflow standards.');
     }
     return { strengths, recommendations };
 }
@@ -203,6 +225,121 @@ function actorMatchesOperator(actorName, actorEmail, opName, opEmail) {
         return true;
     const opTokens = normOp.split(/\s+/).filter((t) => t.length >= 4);
     return opTokens.some((token) => normActor.includes(token));
+}
+/**
+ * Shared attribution helper for both Operator Mastery Profiles and the Weekly Director Report:
+ * - Deduplicates validated deliveries by pickingId across `shop_floor_validation_jobs`, `logs`, and Odoo `stock.picking`.
+ * - Aggregates Shop Floor MO start, pause, and finish events per operator from `logs`.
+ */
+function collectOperatorDeliveryAndMoLogMetrics(input) {
+    const result = new Map();
+    for (const op of input.operators) {
+        result.set(op.id, {
+            deliveriesValidated: 0,
+            recentDeliveries: [],
+            appMoStarts: 0,
+            appMoStops: 0,
+            appMoPauses: 0,
+            appMoFinishes: 0,
+            appMoIds: new Set(),
+        });
+    }
+    const findOperator = (actorId, actorName, actorEmail) => {
+        if (actorId && Number.isFinite(actorId) && result.has(Number(actorId))) {
+            return input.operators.find((o) => o.id === Number(actorId)) || null;
+        }
+        return (input.operators.find((op) => actorMatchesOperator(actorName, actorEmail, op.name, op.email || null)) || null);
+    };
+    const odooDeliveryById = new Map(input.odooDeliveries.map((d) => [Number(d.id), d]));
+    const attributedPickingIds = new Set();
+    const recordDeliveryForOperator = (opId, pickingId, fallbackDate) => {
+        if (pickingId > 0 && attributedPickingIds.has(pickingId))
+            return;
+        if (pickingId > 0)
+            attributedPickingIds.add(pickingId);
+        const stats = result.get(opId);
+        if (!stats)
+            return;
+        stats.deliveriesValidated += 1;
+        const odooMeta = pickingId > 0 ? odooDeliveryById.get(pickingId) : undefined;
+        stats.recentDeliveries.push({
+            date: nairobiDateKey(odooMeta?.dateDone || fallbackDate) || String(fallbackDate || '').slice(0, 10),
+            pickingName: odooMeta?.name || (pickingId > 0 ? `DEL-${pickingId}` : 'Delivery'),
+            origin: odooMeta?.origin || '-',
+            customerName: odooMeta?.partnerName || '-',
+        });
+    };
+    // 1. Local completed delivery validation jobs
+    for (const job of input.deliveryJobs || []) {
+        const op = findOperator(null, job.actor_name, job.actor_email);
+        if (!op)
+            continue;
+        recordDeliveryForOperator(op.id, Number(job.picking_id || 0), String(job.completed_at || job.created_at || ''));
+    }
+    // 2. Local Shop Floor logs (direct delivery validations + MO start/pause/finish actions)
+    for (const log of input.actionLogs || []) {
+        const msg = String(log.message || '');
+        const ctx = (0, helpers_1.safeJsonParse)(log.context_json || '{}', {});
+        if (msg === 'Odoo delivery validated' || msg === 'Odoo delivery validated in background FIFO') {
+            const op = findOperator(null, ctx.actor || ctx.actorName, ctx.actorEmail);
+            if (!op)
+                continue;
+            recordDeliveryForOperator(op.id, Number(ctx.pickingId || 0), String(log.created_at || ''));
+            continue;
+        }
+        if (msg === 'Public Shop Floor: work order start' ||
+            msg === 'Shop Floor: work order start') {
+            const op = findOperator(Number(ctx.operatorId || 0) || null, ctx.operatorName || ctx.actor, ctx.operatorEmail);
+            if (!op)
+                continue;
+            const stats = result.get(op.id);
+            stats.appMoStarts += 1;
+            const moId = Number(ctx.moId || 0);
+            if (moId > 0)
+                stats.appMoIds.add(moId);
+            continue;
+        }
+        if (msg === 'Public Shop Floor: work order pause' ||
+            msg === 'Manufacturing order paused') {
+            const op = findOperator(Number(ctx.operatorId || 0) || null, ctx.operatorName || ctx.actor, ctx.operatorEmail);
+            if (!op)
+                continue;
+            const stats = result.get(op.id);
+            stats.appMoPauses += 1;
+            stats.appMoStops += 1;
+            const moId = Number(ctx.moId || 0);
+            if (moId > 0)
+                stats.appMoIds.add(moId);
+            continue;
+        }
+        if (msg === 'Public Shop Floor: work order finish' ||
+            msg === 'Shop Floor: work order finish') {
+            const op = findOperator(Number(ctx.operatorId || 0) || null, ctx.operatorName || ctx.actor, ctx.operatorEmail);
+            if (!op)
+                continue;
+            const stats = result.get(op.id);
+            stats.appMoFinishes += 1;
+            stats.appMoStops += 1;
+            const moId = Number(ctx.moId || 0);
+            if (moId > 0)
+                stats.appMoIds.add(moId);
+        }
+    }
+    // 3. Odoo completed outgoing deliveries attributed via operatorOnline / user_id / write_uid
+    for (const del of input.odooDeliveries || []) {
+        if (attributedPickingIds.has(Number(del.id)))
+            continue;
+        const op = findOperator(null, del.operatorOnline, del.operatorOnline) ||
+            findOperator(null, del.userName, null) ||
+            findOperator(null, del.writeUserName, null);
+        if (!op)
+            continue;
+        recordDeliveryForOperator(op.id, Number(del.id), del.dateDone);
+    }
+    for (const stats of result.values()) {
+        stats.recentDeliveries.sort((a, b) => b.date.localeCompare(a.date));
+    }
+    return result;
 }
 async function buildOperatorProfileReport(operatorId, scope) {
     const settings = await (0, repositories_1.getSettings)();
@@ -235,7 +372,8 @@ async function buildOperatorProfileReport(operatorId, scope) {
     const startBoundaryUtc = `${reportStart} 00:00:00`;
     const endBoundaryUtc = `${reportEnd} 23:59:59`;
     const expectedDates = countNonSundayWorkdays(reportStart, reportEnd);
-    const [productivityRows, boardRows, attendanceRows] = await Promise.all([
+    const warehouseId = Number(settings.stock.warehouseId || 0) || undefined;
+    const [productivityRows, boardRows, attendanceRows, deliveryJobs, actionLogs, odooDeliveries] = await Promise.all([
         client.searchReadRecords('mrp.workcenter.productivity', {
             domain: [
                 ['employee_id', '=', operatorId],
@@ -253,19 +391,62 @@ async function buildOperatorProfileReport(operatorId, scope) {
          AND COALESCE(NULLIF(arrival_date, ''), substr(created_at, 1, 10)) <= ?
        ORDER BY created_at DESC`, [reportStart, reportEnd]).catch(() => []),
         client.getBulkAttendanceRange([operatorId], addDays(reportStart, -1), reportEnd).catch(() => []),
+        (0, db_1.queryAll)(`SELECT picking_id, actor_name, actor_email, completed_at, created_at
+       FROM shop_floor_validation_jobs
+       WHERE job_type = 'delivery'
+         AND status = 'completed'
+         AND COALESCE(completed_at, updated_at, created_at) >= ?
+         AND COALESCE(completed_at, updated_at, created_at) <= ?`, [startBoundaryUtc, endBoundaryUtc]).catch(() => []),
+        (0, db_1.queryAll)(`SELECT message, context_json, created_at
+       FROM logs
+       WHERE message IN (
+         'Odoo delivery validated',
+         'Odoo delivery validated in background FIFO',
+         'Public Shop Floor: work order start',
+         'Public Shop Floor: work order pause',
+         'Public Shop Floor: work order finish',
+         'Shop Floor: work order start',
+         'Shop Floor: work order finish',
+         'Manufacturing order paused'
+       )
+         AND created_at >= ?
+         AND created_at <= ?
+       ORDER BY created_at DESC`, [startBoundaryUtc, endBoundaryUtc]).catch(() => []),
+        client.getCompletedDeliveriesInRange(startBoundaryUtc, endBoundaryUtc, warehouseId).catch(() => []),
     ]);
-    // Resolve distinct work orders worked & how many reached done
+    const deliveryAndMoMap = collectOperatorDeliveryAndMoLogMetrics({
+        operators: [{ id: opMeta.id, name: opMeta.name, email: opMeta.workEmail || null }],
+        deliveryJobs,
+        actionLogs,
+        odooDeliveries,
+    });
+    const opLogStats = deliveryAndMoMap.get(opMeta.id) || {
+        deliveriesValidated: 0,
+        recentDeliveries: [],
+        appMoStarts: 0,
+        appMoStops: 0,
+        appMoPauses: 0,
+        appMoFinishes: 0,
+        appMoIds: new Set(),
+    };
+    // Resolve distinct work orders & manufacturing orders worked & how many reached done
     const woIds = [...new Set(productivityRows
             .map((p) => (Array.isArray(p.workorder_id) ? Number(p.workorder_id[0]) : 0))
             .filter((id) => id > 0))];
     const workorders = woIds.length
         ? await client.searchReadRecords('mrp.workorder', {
             domain: [['id', 'in', woIds]],
-            fields: ['id', 'state', 'workcenter_id'],
+            fields: ['id', 'state', 'workcenter_id', 'production_id'],
             limit: 500,
         }).catch(() => [])
         : [];
     const doneWoIds = new Set(workorders.filter((w) => w.state === 'done').map((w) => w.id));
+    const distinctMoIds = new Set(opLogStats.appMoIds);
+    for (const wo of workorders) {
+        if (Array.isArray(wo.production_id) && wo.production_id[0]) {
+            distinctMoIds.add(Number(wo.production_id[0]));
+        }
+    }
     const wcMap = new Map();
     let totalMinutes = 0;
     let openTimersCount = 0;
@@ -281,6 +462,12 @@ async function buildOperatorProfileReport(operatorId, scope) {
         current.minutes += mins > 0 ? mins : 0;
         wcMap.set(wcName, current);
     }
+    const closedTimerCount = Math.max(0, productivityRows.length - openTimersCount);
+    const moStartsCount = Math.max(productivityRows.length, opLogStats.appMoStarts);
+    const moStopsCount = Math.max(closedTimerCount, opLogStats.appMoStops);
+    const moPausesCount = opLogStats.appMoPauses;
+    const moFinishesCount = Math.max(doneWoIds.size, opLogStats.appMoFinishes);
+    const distinctMosWorkedCount = Math.max(distinctMoIds.size, woIds.length > 0 ? 1 : 0);
     const workcenters = [...wcMap.entries()]
         .map(([workcenterName, stats]) => ({
         workcenterName,
@@ -331,11 +518,14 @@ async function buildOperatorProfileReport(operatorId, scope) {
         : 0;
     const scores = computeOperatorMasteryScores({
         sessionsCount: productivityRows.length,
+        moStartsCount,
+        moStopsCount,
         workOrdersWorkedCount: woIds.length,
         workOrdersCompletedCount: doneWoIds.size,
         totalProductionHours: Number((totalMinutes / 60).toFixed(2)),
         openTimersCount,
         workcenterCount: workcenters.length,
+        deliveriesValidated: opLogStats.deliveriesValidated,
         totalLogs,
         syncedLogs,
         revertedLogs,
@@ -359,6 +549,11 @@ async function buildOperatorProfileReport(operatorId, scope) {
         },
         shopFloor: {
             sessionsCount: productivityRows.length,
+            moStartsCount,
+            moStopsCount,
+            moPausesCount,
+            moFinishesCount,
+            distinctMosWorkedCount,
             workOrdersWorkedCount: woIds.length,
             workOrdersCompletedCount: doneWoIds.size,
             totalProductionHours: Number((totalMinutes / 60).toFixed(2)),
@@ -366,6 +561,11 @@ async function buildOperatorProfileReport(operatorId, scope) {
             timerDisciplineRate: scores.timerDisciplineRate,
             workcenters,
             masteryScore: scores.shopFloorMasteryScore,
+        },
+        deliveries: {
+            validatedCount: opLogStats.deliveriesValidated,
+            recentDeliveries: opLogStats.recentDeliveries.slice(0, 8),
+            masteryScore: scores.deliveriesMasteryScore,
         },
         boardLog: {
             totalLogs,
@@ -427,13 +627,14 @@ async function renderOperatorProfilePdf(profile) {
     doc.font('Helvetica-Bold').fontSize(16).fillColor('#ffffff').text(`${profile.overallMasteryScore}%`, pageWidth - 175, 29, { width: 135, align: 'center' });
     doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#ffffff').text(profile.masteryTier.toUpperCase(), pageWidth - 175, 51, { width: 135, align: 'center' });
     doc.y = 110;
-    // 4 KPI Cards
-    const cardGap = 10;
-    const cardWidth = (contentWidth - cardGap * 3) / 4;
+    // 5 KPI Cards (Overall, Shop Floor MO Start/Stop, Deliveries, Board Log, Attendance)
+    const cardGap = 8;
+    const cardWidth = (contentWidth - cardGap * 4) / 5;
     const kpis = [
-        { label: 'OVERALL MASTERY', value: `${profile.overallMasteryScore}%`, sub: profile.masteryTier, color: tierColor },
-        { label: 'SHOP FLOOR SCORE', value: `${profile.shopFloor.masteryScore}%`, sub: `${profile.shopFloor.workOrdersWorkedCount} WOs · ${profile.shopFloor.totalProductionHours}h`, color: '#2563eb' },
-        { label: 'BOARD LOG SCORE', value: `${profile.boardLog.masteryScore}%`, sub: `${profile.boardLog.totalLogs} logs · ${profile.boardLog.totalSheets} shts`, color: '#059669' },
+        { label: 'OVERALL', value: `${profile.overallMasteryScore}%`, sub: profile.masteryTier, color: tierColor },
+        { label: 'MO START/STOP', value: `${profile.shopFloor.masteryScore}%`, sub: `${profile.shopFloor.moStartsCount}S / ${profile.shopFloor.moStopsCount}E · ${profile.shopFloor.totalProductionHours}h`, color: '#2563eb' },
+        { label: 'DELIVERIES', value: `${profile.deliveries.validatedCount}`, sub: `${profile.deliveries.masteryScore}% mastery`, color: '#0891b2' },
+        { label: 'BOARD LOG', value: `${profile.boardLog.masteryScore}%`, sub: `${profile.boardLog.totalLogs} logs · ${profile.boardLog.totalSheets} shts`, color: '#059669' },
         { label: 'ATTENDANCE', value: `${profile.attendance.attendanceRate}%`, sub: `${profile.attendance.daysAttended}/${profile.attendance.expectedWorkdays} days`, color: '#7c3aed' },
     ];
     const cardY = doc.y;
@@ -441,29 +642,32 @@ async function renderOperatorProfilePdf(profile) {
         const x = 40 + idx * (cardWidth + cardGap);
         doc.roundedRect(x, cardY, cardWidth, 62, 6).fillAndStroke('#f8fafc', border);
         doc.rect(x, cardY, cardWidth, 3).fill(kpi.color);
-        doc.font('Helvetica-Bold').fontSize(7).fillColor(muted).text(kpi.label, x + 8, cardY + 10, { width: cardWidth - 16 });
-        doc.font('Helvetica-Bold').fontSize(15).fillColor(ink).text(kpi.value, x + 8, cardY + 23, { width: cardWidth - 16 });
-        doc.font('Helvetica').fontSize(7.5).fillColor(muted).text(kpi.sub, x + 8, cardY + 44, { width: cardWidth - 16, lineBreak: false });
+        doc.font('Helvetica-Bold').fontSize(6.6).fillColor(muted).text(kpi.label, x + 7, cardY + 10, { width: cardWidth - 14 });
+        doc.font('Helvetica-Bold').fontSize(14).fillColor(ink).text(kpi.value, x + 7, cardY + 23, { width: cardWidth - 14 });
+        doc.font('Helvetica').fontSize(7).fillColor(muted).text(kpi.sub, x + 7, cardY + 44, { width: cardWidth - 14, lineBreak: false });
     });
-    doc.y = cardY + 78;
+    doc.y = cardY + 76;
     // Visual System Usage & Knowledge Pie Graphs
     const usagePanelY = doc.y;
-    const usagePanelH = 128;
+    const usagePanelH = 144;
     doc.roundedRect(40, usagePanelY, contentWidth, usagePanelH, 8).fillAndStroke('#f8fafc', border);
     doc.font('Helvetica-Bold').fontSize(8.5).fillColor(navy)
         .text('SYSTEM USAGE MIX', 52, usagePanelY + 10, { width: 230 })
         .text('KNOWLEDGE & MASTERY CONTRIBUTION', 300, usagePanelY + 10, { width: 240 });
-    const totalUsageEvents = profile.shopFloor.sessionsCount
+    const moStartStopActions = profile.shopFloor.moStartsCount + profile.shopFloor.moStopsCount;
+    const totalUsageEvents = moStartStopActions
+        + profile.deliveries.validatedCount
         + profile.boardLog.totalLogs
         + profile.boardLog.matchedClientActions
         + profile.attendance.daysAttended;
     (0, pdfPieChart_1.drawPdfPieChart)(doc, {
         cx: 96,
-        cy: usagePanelY + 72,
+        cy: usagePanelY + 80,
         radius: 40,
         innerRadius: 19,
         slices: [
-            { label: 'Shop Floor Timers', value: profile.shopFloor.sessionsCount, color: '#2563eb', sublabel: `${profile.shopFloor.sessionsCount} session(s)` },
+            { label: 'MO Start & Stop', value: moStartStopActions, color: '#2563eb', sublabel: `${profile.shopFloor.moStartsCount} start / ${profile.shopFloor.moStopsCount} stop` },
+            { label: 'Deliveries Validated', value: profile.deliveries.validatedCount, color: '#0891b2', sublabel: `${profile.deliveries.validatedCount} delivery(ies)` },
             { label: 'Board Intake Logs', value: profile.boardLog.totalLogs, color: '#059669', sublabel: `${profile.boardLog.totalLogs} log(s)` },
             { label: 'Client Matches', value: profile.boardLog.matchedClientActions, color: '#d97706', sublabel: `${profile.boardLog.matchedClientActions} match(es)` },
             { label: 'Attendance Days', value: profile.attendance.daysAttended, color: '#7c3aed', sublabel: `${profile.attendance.daysAttended} day(s)` },
@@ -472,48 +676,50 @@ async function renderOperatorProfilePdf(profile) {
         centerBottomText: 'ACTIONS',
         emptyLabel: 'No usage',
         legend: {
-            x: 148,
-            y: usagePanelY + 27,
-            width: 138,
+            x: 146,
+            y: usagePanelY + 26,
+            width: 142,
             rowHeight: 22,
         },
     });
     const sfWeight = Math.round(profile.shopFloor.masteryScore * 0.45);
-    const blWeight = Math.round(profile.boardLog.masteryScore * 0.35);
-    const attWeight = Math.round(profile.attendance.attendanceRate * 0.20);
-    const gapWeight = Math.max(0, 100 - Math.min(100, sfWeight + blWeight + attWeight));
+    const blWeight = Math.round(profile.boardLog.masteryScore * 0.30);
+    const delWeight = Math.round(profile.deliveries.masteryScore * 0.10);
+    const attWeight = Math.round(profile.attendance.attendanceRate * 0.15);
+    const gapWeight = Math.max(0, 100 - Math.min(100, sfWeight + blWeight + delWeight + attWeight));
     (0, pdfPieChart_1.drawPdfPieChart)(doc, {
         cx: 344,
-        cy: usagePanelY + 72,
+        cy: usagePanelY + 80,
         radius: 40,
         innerRadius: 19,
         slices: [
-            { label: 'Shop Floor Mastery', value: sfWeight, color: '#2563eb', sublabel: `${profile.shopFloor.masteryScore}% score (45% wt)` },
-            { label: 'Board Log Mastery', value: blWeight, color: '#059669', sublabel: `${profile.boardLog.masteryScore}% score (35% wt)` },
-            { label: 'Attendance Discipline', value: attWeight, color: '#7c3aed', sublabel: `${profile.attendance.attendanceRate}% rate (20% wt)` },
+            { label: 'MO Start/Stop Mastery', value: sfWeight, color: '#2563eb', sublabel: `${profile.shopFloor.masteryScore}% score (45% wt)` },
+            { label: 'Board Log Mastery', value: blWeight, color: '#059669', sublabel: `${profile.boardLog.masteryScore}% score (30% wt)` },
+            { label: 'Deliveries Mastery', value: delWeight, color: '#0891b2', sublabel: `${profile.deliveries.masteryScore}% score (10% wt)` },
+            { label: 'Attendance Discipline', value: attWeight, color: '#7c3aed', sublabel: `${profile.attendance.attendanceRate}% rate (15% wt)` },
             { label: 'Growth Opportunity', value: gapWeight, color: '#cbd5e1', sublabel: `${gapWeight} pts to 100%` },
         ],
         centerTopText: `${profile.overallMasteryScore}%`,
         centerBottomText: 'KNOWLEDGE',
         legend: {
-            x: 396,
-            y: usagePanelY + 27,
-            width: 148,
+            x: 394,
+            y: usagePanelY + 26,
+            width: 150,
             rowHeight: 22,
         },
     });
     doc.y = usagePanelY + usagePanelH + 14;
-    // Section 1: Shop Floor App Usage & Mastery
-    doc.font('Helvetica-Bold').fontSize(11).fillColor(navy).text('1. Shop Floor App Usage & Mastery', 40, doc.y);
+    // Section 1: Shop Floor App Usage & MO Start/Stop Mastery
+    doc.font('Helvetica-Bold').fontSize(11).fillColor(navy).text('1. Shop Floor App — MO Start & Stop Mastery', 40, doc.y);
     doc.moveTo(40, doc.y + 4).lineTo(pageWidth - 40, doc.y + 4).strokeColor(border).lineWidth(0.8).stroke();
     doc.y += 12;
     const sfStats = [
-        `Work Orders Worked: ${profile.shopFloor.workOrdersWorkedCount}`,
-        `Work Orders Completed: ${profile.shopFloor.workOrdersCompletedCount}`,
-        `Timer Sessions: ${profile.shopFloor.sessionsCount}`,
-        `Active Hours: ${profile.shopFloor.totalProductionHours} hrs`,
-        `Timer Pause/Stop Discipline: ${profile.shopFloor.timerDisciplineRate}%`,
-        `Open/Unclosed Timers: ${profile.shopFloor.openTimersCount}`,
+        `MO Starts Recorded: ${profile.shopFloor.moStartsCount}`,
+        `MO Clean Stops (Paused + Finished): ${profile.shopFloor.moStopsCount}`,
+        `Distinct MOs Worked: ${profile.shopFloor.distinctMosWorkedCount}`,
+        `Work Orders Worked / Finished: ${profile.shopFloor.workOrdersWorkedCount} / ${profile.shopFloor.workOrdersCompletedCount}`,
+        `Start→Stop Discipline: ${profile.shopFloor.timerDisciplineRate}%`,
+        `Open/Unstopped Timers: ${profile.shopFloor.openTimersCount} · Active Hours: ${profile.shopFloor.totalProductionHours} hrs`,
     ];
     doc.font('Helvetica').fontSize(8.8).fillColor(ink);
     for (let i = 0; i < sfStats.length; i += 2) {
@@ -549,8 +755,47 @@ async function renderOperatorProfilePdf(profile) {
         doc.y += 18;
     }
     doc.y += 14;
-    // Section 2: Board Log App Usage & Mastery
-    doc.font('Helvetica-Bold').fontSize(11).fillColor(navy).text('2. Board Log App Usage & Mastery', 40, doc.y);
+    // Section 2: Deliveries Validated
+    if (doc.y > 670)
+        doc.addPage();
+    doc.font('Helvetica-Bold').fontSize(11).fillColor(navy).text('2. Deliveries Validated', 40, doc.y);
+    doc.moveTo(40, doc.y + 4).lineTo(pageWidth - 40, doc.y + 4).strokeColor(border).lineWidth(0.8).stroke();
+    doc.y += 12;
+    doc.font('Helvetica').fontSize(8.8).fillColor(ink)
+        .text(`• Outgoing Deliveries Validated: ${profile.deliveries.validatedCount}   • Deliveries Mastery Score: ${profile.deliveries.masteryScore}%`, 46, doc.y, { width: contentWidth - 10 });
+    doc.y += 16;
+    if (profile.deliveries.recentDeliveries.length > 0) {
+        const dThY = doc.y;
+        doc.rect(40, dThY, contentWidth, 20).fill('#f1f5f9');
+        doc.font('Helvetica-Bold').fontSize(8).fillColor(muted)
+            .text('Date', 48, dThY + 6, { width: 70 })
+            .text('Delivery Ref', 124, dThY + 6, { width: 130 })
+            .text('Source Order', 260, dThY + 6, { width: 100 })
+            .text('Customer', 366, dThY + 6, { width: 180 });
+        doc.y = dThY + 20;
+        profile.deliveries.recentDeliveries.slice(0, 6).forEach((del, idx) => {
+            if (doc.y > 740)
+                doc.addPage();
+            const rY = doc.y;
+            if (idx % 2 === 1)
+                doc.rect(40, rY, contentWidth, 18).fill('#f8fafc');
+            doc.font('Helvetica').fontSize(7.8).fillColor(ink)
+                .text(del.date, 48, rY + 5, { width: 70, lineBreak: false })
+                .text(del.pickingName.slice(0, 24), 124, rY + 5, { width: 130, lineBreak: false })
+                .text(del.origin.slice(0, 18), 260, rY + 5, { width: 100, lineBreak: false })
+                .text(del.customerName.slice(0, 32), 366, rY + 5, { width: 180, lineBreak: false });
+            doc.y = rY + 18;
+        });
+    }
+    else {
+        doc.font('Helvetica-Oblique').fontSize(8.5).fillColor(muted).text('No outgoing customer deliveries validated by this operator in this window.', 46, doc.y + 2);
+        doc.y += 18;
+    }
+    doc.y += 14;
+    // Section 3: Board Log App Usage & Mastery
+    if (doc.y > 650)
+        doc.addPage();
+    doc.font('Helvetica-Bold').fontSize(11).fillColor(navy).text('3. Board Log App Usage & Mastery', 40, doc.y);
     doc.moveTo(40, doc.y + 4).lineTo(pageWidth - 40, doc.y + 4).strokeColor(border).lineWidth(0.8).stroke();
     doc.y += 12;
     const blStats = [
@@ -600,10 +845,10 @@ async function renderOperatorProfilePdf(profile) {
         doc.y += 18;
     }
     doc.y += 14;
-    // Section 3: Strengths & Coaching Recommendations
+    // Section 4: Strengths & Coaching Recommendations
     if (doc.y > 660)
         doc.addPage();
-    doc.font('Helvetica-Bold').fontSize(11).fillColor(navy).text('3. Profile Assessment & Coaching Focus', 40, doc.y);
+    doc.font('Helvetica-Bold').fontSize(11).fillColor(navy).text('4. Profile Assessment & Coaching Focus', 40, doc.y);
     doc.moveTo(40, doc.y + 4).lineTo(pageWidth - 40, doc.y + 4).strokeColor(border).lineWidth(0.8).stroke();
     doc.y += 12;
     doc.font('Helvetica-Bold').fontSize(8.8).fillColor('#059669').text('Strengths', 44, doc.y);
@@ -651,7 +896,8 @@ async function sendOperatorProfileReport(operatorId, recipientEmail, scope) {
         <table style="width:100%;border-collapse:collapse;margin-bottom:14px;font-size:13px;">
           <tr>
             <td style="padding:8px;border:1px solid #e2e8f0;background:#f8fafc;"><strong>Overall Mastery</strong><br/>${profile.overallMasteryScore}% (${profile.masteryTier})</td>
-            <td style="padding:8px;border:1px solid #e2e8f0;background:#f8fafc;"><strong>Shop Floor</strong><br/>${profile.shopFloor.masteryScore}% (${profile.shopFloor.workOrdersWorkedCount} WOs)</td>
+            <td style="padding:8px;border:1px solid #e2e8f0;background:#f8fafc;"><strong>MO Start/Stop</strong><br/>${profile.shopFloor.masteryScore}% (${profile.shopFloor.moStartsCount}S / ${profile.shopFloor.moStopsCount}E)</td>
+            <td style="padding:8px;border:1px solid #e2e8f0;background:#f8fafc;"><strong>Deliveries</strong><br/>${profile.deliveries.validatedCount} (${profile.deliveries.masteryScore}%)</td>
             <td style="padding:8px;border:1px solid #e2e8f0;background:#f8fafc;"><strong>Board Log</strong><br/>${profile.boardLog.masteryScore}% (${profile.boardLog.totalLogs} logs)</td>
             <td style="padding:8px;border:1px solid #e2e8f0;background:#f8fafc;"><strong>Attendance</strong><br/>${profile.attendance.attendanceRate}%</td>
           </tr>
@@ -694,7 +940,8 @@ async function sendAllOperatorProfileReports(recipientEmail, scope) {
         .map((p) => `
         <tr>
           <td style="padding:8px;border:1px solid #e2e8f0;"><strong>${p.operator.name}</strong><br/><span style="color:#64748b;font-size:11px;">${p.operator.jobTitle}</span></td>
-          <td style="padding:8px;border:1px solid #e2e8f0;text-align:center;"><strong>${p.shopFloor.masteryScore}%</strong><br/><span style="color:#64748b;font-size:11px;">${p.shopFloor.workOrdersWorkedCount} WOs · ${p.shopFloor.totalProductionHours}h</span></td>
+          <td style="padding:8px;border:1px solid #e2e8f0;text-align:center;"><strong>${p.shopFloor.masteryScore}%</strong><br/><span style="color:#64748b;font-size:11px;">${p.shopFloor.moStartsCount}S / ${p.shopFloor.moStopsCount}E · ${p.shopFloor.totalProductionHours}h</span></td>
+          <td style="padding:8px;border:1px solid #e2e8f0;text-align:center;"><strong>${p.deliveries.validatedCount}</strong><br/><span style="color:#64748b;font-size:11px;">${p.deliveries.masteryScore}%</span></td>
           <td style="padding:8px;border:1px solid #e2e8f0;text-align:center;"><strong>${p.boardLog.masteryScore}%</strong><br/><span style="color:#64748b;font-size:11px;">${p.boardLog.totalLogs} logs · ${p.boardLog.totalSheets} shts</span></td>
           <td style="padding:8px;border:1px solid #e2e8f0;text-align:center;">${p.attendance.attendanceRate}%</td>
           <td style="padding:8px;border:1px solid #e2e8f0;text-align:center;"><strong>${p.overallMasteryScore}%</strong><br/><span style="font-size:11px;">${p.masteryTier}</span></td>
@@ -705,14 +952,15 @@ async function sendAllOperatorProfileReports(recipientEmail, scope) {
         subject: `Factory Operators Mastery Profiles (${period.start} to ${period.end})`,
         text: `Attached are the ${profiles.length} individual Shop Floor & Board Log mastery profile PDFs for ${profiles.map((p) => p.operator.name).join(', ')}.`,
         html: `
-      <div style="font-family:Arial,sans-serif;color:#0f172a;max-width:680px;">
+      <div style="font-family:Arial,sans-serif;color:#0f172a;max-width:740px;">
         <h2 style="margin:0 0 6px;color:#17162d;">Factory Operators Usage &amp; Mastery Profiles</h2>
         <p style="margin:0 0 14px;color:#475569;">Period: <strong>${period.start}</strong> to <strong>${period.end}</strong> · ${profiles.length} individual PDF reports attached.</p>
         <table style="width:100%;border-collapse:collapse;font-size:13px;">
           <thead>
             <tr style="background:#17162d;color:#ffffff;">
               <th style="padding:8px;text-align:left;">Operator</th>
-              <th style="padding:8px;text-align:center;">Shop Floor</th>
+              <th style="padding:8px;text-align:center;">MO Start/Stop</th>
+              <th style="padding:8px;text-align:center;">Deliveries</th>
               <th style="padding:8px;text-align:center;">Board Log</th>
               <th style="padding:8px;text-align:center;">Attendance</th>
               <th style="padding:8px;text-align:center;">Overall</th>
