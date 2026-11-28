@@ -218,6 +218,7 @@ export async function parseSupplierInvoice(input: ParseSupplierInvoiceInput): Pr
     let ocrText = '';
     let visionFirstAttempted = false;
     let visionFirstFailed = false;
+    let cachedRenderedPdf: Awaited<ReturnType<typeof renderPdfToImages>> | null = null;
     let rawPages: ParsedInvoice['raw']['pages'] = [
       {
         page_number: 1,
@@ -228,7 +229,8 @@ export async function parseSupplierInvoice(input: ParseSupplierInvoiceInput): Pr
 
     if (isVisionConfigured(input.aiConfig)) {
       visionFirstAttempted = true;
-      const rendered = await renderPdfToImages(input.filePath);
+      cachedRenderedPdf = await renderPdfToImages(input.filePath);
+      const rendered = cachedRenderedPdf;
       warnings.push(...rendered.warnings);
       rendered.images.forEach((image) => tempFilesToClean.add(image.imagePath));
 
@@ -320,9 +322,11 @@ export async function parseSupplierInvoice(input: ParseSupplierInvoiceInput): Pr
           ? 'OCR was forced so scanned/garbled invoice pages can be cross-checked against embedded PDF text.'
           : 'Embedded PDF text was unreadable or suspicious, so OCR was attempted.',
       );
-      const rendered = await renderPdfToImages(input.filePath);
-      warnings.push(...rendered.warnings);
-      rendered.images.forEach((image) => tempFilesToClean.add(image.imagePath));
+      const rendered = cachedRenderedPdf ?? (await renderPdfToImages(input.filePath));
+      if (!cachedRenderedPdf) {
+        warnings.push(...rendered.warnings);
+        rendered.images.forEach((image) => tempFilesToClean.add(image.imagePath));
+      }
 
       let renderedImages = rendered.images;
       let ocrInputImages: Array<{ pageNumber: number; imagePath: string; imageVariants?: string[] }>;

@@ -217,6 +217,7 @@ async function parseSupplierInvoice(input) {
         let ocrText = '';
         let visionFirstAttempted = false;
         let visionFirstFailed = false;
+        let cachedRenderedPdf = null;
         let rawPages = [
             {
                 page_number: 1,
@@ -226,7 +227,8 @@ async function parseSupplierInvoice(input) {
         ];
         if (isVisionConfigured(input.aiConfig)) {
             visionFirstAttempted = true;
-            const rendered = await (0, renderPdfToImages_1.renderPdfToImages)(input.filePath);
+            cachedRenderedPdf = await (0, renderPdfToImages_1.renderPdfToImages)(input.filePath);
+            const rendered = cachedRenderedPdf;
             warnings.push(...rendered.warnings);
             rendered.images.forEach((image) => tempFilesToClean.add(image.imagePath));
             const fullPageImages = rendered.images.filter((image) => /-page-\d+\.(?:png|jpe?g|webp)$/i.test(image.imagePath) || rendered.images.length === 1);
@@ -302,9 +304,11 @@ async function parseSupplierInvoice(input) {
                 : input.alwaysOcr
                     ? 'OCR was forced so scanned/garbled invoice pages can be cross-checked against embedded PDF text.'
                     : 'Embedded PDF text was unreadable or suspicious, so OCR was attempted.');
-            const rendered = await (0, renderPdfToImages_1.renderPdfToImages)(input.filePath);
-            warnings.push(...rendered.warnings);
-            rendered.images.forEach((image) => tempFilesToClean.add(image.imagePath));
+            const rendered = cachedRenderedPdf ?? (await (0, renderPdfToImages_1.renderPdfToImages)(input.filePath));
+            if (!cachedRenderedPdf) {
+                warnings.push(...rendered.warnings);
+                rendered.images.forEach((image) => tempFilesToClean.add(image.imagePath));
+            }
             let renderedImages = rendered.images;
             let ocrInputImages;
             if (input.aiConfig?.ocr?.enabled && input.aiConfig.ocr.provider === 'gemini_vision') {
