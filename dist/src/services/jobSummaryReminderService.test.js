@@ -169,7 +169,7 @@ const SAMPLE_SO = {
                 { id: 801, name: 'P01453', origin: 'S03950', state: 'purchase', company_id: [1, 'URBAN VIBE'], user_id: [3, 'Buyer'] },
             ],
         });
-        const poRes = await (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 801, { sheetMaterials: [], items: [] }, { emailSender });
+        const poRes = await (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 801, { sheetMaterials: [], items: [] }, { emailSender, triggerSource: 'po_webhook' });
         strict_1.default.equal(poRes.actionTaken, 'no_job_summary_found');
         // Charles emailed to wait for Job Summary
         strict_1.default.equal(sentEmails.length, 1);
@@ -189,7 +189,7 @@ const SAMPLE_SO = {
         strict_1.default.match(messages[0].body, /Job Summary Required for PO P01453/);
         strict_1.default.ok(!messages.some((m) => m.body.includes('Job Summary Missing Alert')));
         // Re-running PO audit for the same PO must NOT duplicate the email or activity
-        await (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 801, { sheetMaterials: [], items: [] }, { emailSender });
+        await (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 801, { sheetMaterials: [], items: [] }, { emailSender, triggerSource: 'po_webhook' });
         strict_1.default.equal(sentEmails.length, 1);
         strict_1.default.equal(activities.length, 1);
         // Sales Background Scheduler running afterwards sees CHARLES IS WAITING FOR JOB SUMMARY and does not duplicate
@@ -200,7 +200,7 @@ const SAMPLE_SO = {
         strict_1.default.equal(activities.length, 1);
         strict_1.default.equal(messages.length, 1);
     });
-    await t.test('3. Reverse order: Sales Scheduler creates UPLOAD JOB SUMMARY first, then PO confirmation upgrades it to CHARLES IS WAITING FOR JOB SUMMARY and emails Charles', async () => {
+    await t.test('3. Reverse order: Sales Scheduler creates UPLOAD JOB SUMMARY first, then immediate PO confirmation upgrades it to CHARLES IS WAITING FOR JOB SUMMARY and emails Charles', async () => {
         (0, jobSummaryReminderService_1.resetMissingJobSummaryDedupeCaches)();
         await clearSyntheticCharlesEmailLogs();
         const sentEmails = [];
@@ -210,9 +210,9 @@ const SAMPLE_SO = {
         strict_1.default.equal(activities.length, 1);
         strict_1.default.ok(activities[0].summary.includes(jobSummaryReminderService_1.JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY));
         strict_1.default.equal(messages.length, 1);
-        // Now PO is confirmed without Job Summary -> MUST still create CHARLES IS WAITING FOR JOB SUMMARY for responsible salesperson (superseding generic UPLOAD JOB SUMMARY) and email Charles
+        // Now PO is immediately confirmed without Job Summary -> upgrades to CHARLES IS WAITING FOR JOB SUMMARY and emails Charles
         (0, jobSummaryReminderService_1.resetMissingJobSummaryDedupeCaches)();
-        const poRes = await (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 801, { sheetMaterials: [], items: [] }, { emailSender: async (payload) => { sentEmails.push(payload); } });
+        const poRes = await (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 801, { sheetMaterials: [], items: [] }, { emailSender: async (payload) => { sentEmails.push(payload); }, triggerSource: 'po_webhook' });
         strict_1.default.equal(poRes.actionTaken, 'no_job_summary_found');
         strict_1.default.equal(sentEmails.length, 1);
         strict_1.default.equal(closedActivityIds.length, 1); // Generic UPLOAD JOB SUMMARY superseded cleanly
@@ -222,7 +222,7 @@ const SAMPLE_SO = {
         strict_1.default.ok(activities[0].summary.includes(jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY));
         strict_1.default.equal(messages.length, 1);
     });
-    await t.test('4. Multiple confirmed POs on same SO produce strictly 1 CHARLES IS WAITING FOR JOB SUMMARY activity and 1 SO note total', async () => {
+    await t.test('4. Multiple immediately confirmed POs on same SO produce strictly 1 CHARLES IS WAITING FOR JOB SUMMARY activity and 1 SO note total', async () => {
         (0, jobSummaryReminderService_1.resetMissingJobSummaryDedupeCaches)();
         await clearSyntheticCharlesEmailLogs();
         const sentEmails = [];
@@ -235,9 +235,11 @@ const SAMPLE_SO = {
         await Promise.all([
             (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 801, { sheetMaterials: [], items: [] }, {
                 emailSender: async (payload) => { sentEmails.push(payload); },
+                triggerSource: 'po_webhook',
             }),
             (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 802, { sheetMaterials: [], items: [] }, {
                 emailSender: async (payload) => { sentEmails.push(payload); },
+                triggerSource: 'po_webhook',
             }),
         ]);
         strict_1.default.equal(activities.length, 1);
@@ -394,20 +396,22 @@ const SAMPLE_SO = {
             category: 'already_reconciled',
         }), true);
     });
-    await t.test('11. Background confirmed-PO audit sweep catches missed PO webhooks, skips VA/ POs, and avoids re-auditing unchanged POs', async () => {
+    await t.test('11. Background confirmed-PO sweep uses CHARLES IS WAITING only for freshly confirmed POs and standard UPLOAD JOB SUMMARY for old POs', async () => {
         (0, jobSummaryReminderService_1.resetMissingJobSummaryDedupeCaches)();
         await clearSyntheticCharlesEmailLogs();
         (0, poJobSummaryAuditService_1.resetConfirmedPoAuditSweepState)();
+        const nowMs = Date.parse('2026-11-28T10:15:00Z');
         const sentEmails = [];
-        const { client, activities } = createStatefulMockOdooClient({
-            linkedPos: [
-                { id: 1502, name: 'P01502', origin: 'S03993', state: 'purchase', company_id: [1, 'URBAN VIBE'], user_id: [3, 'Buyer'] },
-            ],
-        });
+        const { client, activities } = createStatefulMockOdooClient({ linkedPos: [] });
         const sweptPos = [
-            { id: 1502, name: 'P01502', origin: 'S03993', state: 'purchase', company_id: [1, 'URBAN VIBE'], user_id: [3, 'Buyer'], write_date: '2026-11-28 10:00:00' },
-            { id: 1599, name: 'VA/0012', origin: 'S03993', state: 'purchase', company_id: [3, 'URBAN VIBE 2'], user_id: [3, 'Buyer'], write_date: '2026-11-28 10:05:00' },
-            { id: 1600, name: 'P01600', origin: 'Manual Restock', state: 'purchase', company_id: [1, 'URBAN VIBE'], user_id: [3, 'Buyer'], write_date: '2026-11-28 10:10:00' },
+            // Freshly confirmed 5 minutes ago -> MUST email Charles & create CHARLES IS WAITING FOR JOB SUMMARY
+            { id: 1502, name: 'P01502', origin: 'S03993', state: 'purchase', company_id: [1, 'URBAN VIBE'], user_id: [3, 'Buyer'], date_approve: '2026-11-28 10:10:00', write_date: '2026-11-28 10:10:00' },
+            // Old PO confirmed 3 days ago -> MUST NOT email Charles; MUST use standard UPLOAD JOB SUMMARY
+            { id: 1503, name: 'P01503', origin: 'S03994', state: 'purchase', company_id: [1, 'URBAN VIBE'], user_id: [3, 'Buyer'], date_approve: '2026-11-25 10:00:00', write_date: '2026-11-28 10:00:00' },
+            // Excluded company VA/ PO -> skipped
+            { id: 1599, name: 'VA/0012', origin: 'S03993', state: 'purchase', company_id: [3, 'URBAN VIBE 2'], user_id: [3, 'Buyer'], date_approve: '2026-11-28 10:10:00', write_date: '2026-11-28 10:10:00' },
+            // PO with NO connected Sales Order -> skipped
+            { id: 1600, name: 'P01600', origin: 'Manual Restock', state: 'purchase', company_id: [1, 'URBAN VIBE'], user_id: [3, 'Buyer'], date_approve: '2026-11-28 10:10:00', write_date: '2026-11-28 10:10:00' },
         ];
         const origSearchRead = client.searchReadRecords;
         client.getTargetCompanyIdValue = async () => 1;
@@ -416,42 +420,53 @@ const SAMPLE_SO = {
                 return sweptPos;
             }
             if (model === 'sale.order') {
-                return [{ id: 4179, name: 'S03993', user_id: [2, 'Sharon Araka'], partner_id: [88, 'Client S03993'] }];
+                const nameCond = (opts.domain || []).find((c) => Array.isArray(c) && c[0] === 'name');
+                if (nameCond?.[2] === 'S03993') {
+                    return [{ id: 4179, name: 'S03993', user_id: [2, 'Sharon Araka'], partner_id: [88, 'Client S03993'] }];
+                }
+                if (nameCond?.[2] === 'S03994') {
+                    return [{ id: 4180, name: 'S03994', user_id: [13, 'Candy Venesa'], partner_id: [89, 'Client S03994'] }];
+                }
+                return [];
             }
             return origSearchRead(model, opts);
         };
         const pass1 = await (0, poJobSummaryAuditService_1.runConfirmedPoAuditSweep)(client, {
             lookbackHours: 48,
+            nowMs,
             emailSender: async (payload) => { sentEmails.push(payload); },
         });
         strict_1.default.equal(pass1.ran, true);
-        strict_1.default.equal(pass1.scannedPos, 3);
-        strict_1.default.equal(pass1.eligiblePos, 1); // Only P01502 (VA/0012 and Manual Restock excluded)
-        strict_1.default.equal(pass1.auditedPos, 1);
-        strict_1.default.equal(pass1.noJobSummaryCount, 1);
-        strict_1.default.deepEqual(pass1.auditedPoNames, ['P01502']);
+        strict_1.default.equal(pass1.scannedPos, 4);
+        strict_1.default.equal(pass1.eligiblePos, 2); // P01502 & P01503 only
+        strict_1.default.equal(pass1.auditedPos, 2);
+        strict_1.default.equal(pass1.noJobSummaryCount, 2);
+        // Only freshly confirmed P01502 emailed Charles; old P01503 did NOT email Charles
         strict_1.default.equal(sentEmails.length, 1);
-        strict_1.default.equal(activities.length, 1);
-        strict_1.default.equal(activities[0].res_model, 'sale.order');
-        strict_1.default.equal(activities[0].res_id, 4179);
-        strict_1.default.equal(activities[0].user_id, 2); // Sharon Araka
-        strict_1.default.ok(activities[0].summary.includes(jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY));
+        strict_1.default.match(sentEmails[0].subject, /P01502.*S03993/);
+        strict_1.default.equal(activities.length, 2);
+        const freshSoAct = activities.find((a) => a.res_id === 4179);
+        strict_1.default.equal(freshSoAct.res_model, 'sale.order');
+        strict_1.default.equal(freshSoAct.user_id, 2); // Sharon Araka
+        strict_1.default.ok(freshSoAct.summary.includes(jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY));
+        const oldSoAct = activities.find((a) => a.res_id === 4180);
+        strict_1.default.equal(oldSoAct.res_model, 'sale.order');
+        strict_1.default.equal(oldSoAct.user_id, 13); // Candy Venesa
+        strict_1.default.ok(oldSoAct.summary.includes(jobSummaryReminderService_1.JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY));
+        strict_1.default.ok(!oldSoAct.summary.includes(jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY));
         // Second sweep with identical write_date -> 0 re-audits
         const pass2 = await (0, poJobSummaryAuditService_1.runConfirmedPoAuditSweep)(client, {
             lookbackHours: 48,
+            nowMs,
             emailSender: async (payload) => { sentEmails.push(payload); },
         });
         strict_1.default.equal(pass2.auditedPos, 0);
         strict_1.default.equal(sentEmails.length, 1);
-        // Updating PO write_date triggers re-audit without duplicating activity or Charles email
-        sweptPos[0].write_date = '2026-11-28 11:00:00';
-        const pass3 = await (0, poJobSummaryAuditService_1.runConfirmedPoAuditSweep)(client, {
-            lookbackHours: 48,
-            emailSender: async (payload) => { sentEmails.push(payload); },
-        });
-        strict_1.default.equal(pass3.auditedPos, 1);
-        strict_1.default.equal(activities.length, 1);
-        strict_1.default.equal(sentEmails.length, 1);
+        // Verify isImmediatePoConfirmation rejects non-PO triggers and old POs
+        strict_1.default.equal((0, poJobSummaryAuditService_1.isImmediatePoConfirmation)({ date_approve: '2026-11-28 10:10:00' }, { triggerSource: 'manual', nowMs }), false);
+        strict_1.default.equal((0, poJobSummaryAuditService_1.isImmediatePoConfirmation)({ date_approve: '2026-11-28 10:10:00' }, { triggerSource: 'so_job_summary', nowMs }), false);
+        strict_1.default.equal((0, poJobSummaryAuditService_1.isImmediatePoConfirmation)({ date_approve: '2026-11-28 08:00:00' }, { triggerSource: 'po_webhook', nowMs }), false);
+        strict_1.default.equal((0, poJobSummaryAuditService_1.isImmediatePoConfirmation)({ date_approve: '2026-11-28 10:05:00' }, { triggerSource: 'po_webhook', nowMs }), true);
         await clearSyntheticCharlesEmailLogs();
     });
 });

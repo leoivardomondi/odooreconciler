@@ -1224,7 +1224,7 @@ async function handleOdooSyncWebhook(req: Request, res: Response) {
 
         if (poId) {
           await Promise.allSettled([
-            auditPurchaseOrderAgainstJobSummary(client, poId),
+            auditPurchaseOrderAgainstJobSummary(client, poId, undefined, { triggerSource: 'po_webhook' }),
             syncStandaloneEtrPoToCompany3(client, poId),
             checkSaleOrderInvoicePaymentForPurchaseOrder(client, poId),
           ]);

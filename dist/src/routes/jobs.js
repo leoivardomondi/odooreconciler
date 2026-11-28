@@ -1059,7 +1059,7 @@ async function handleOdooSyncWebhook(req, res) {
                     parsePositiveInteger(req.query.id);
                 if (poId) {
                     await Promise.allSettled([
-                        (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, poId),
+                        (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, poId, undefined, { triggerSource: 'po_webhook' }),
                         (0, crossCompanySyncService_1.syncStandaloneEtrPoToCompany3)(client, poId),
                         (0, saleOrderInvoicePaymentReminderService_1.checkSaleOrderInvoicePaymentForPurchaseOrder)(client, poId),
                     ]);

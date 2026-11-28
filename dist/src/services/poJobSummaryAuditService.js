@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.CHARLES_WAIT_EMAIL_LOG_MESSAGE = exports.DEFAULT_CHARLES_EMAIL = exports.PO_JOB_SUMMARY_MISSING_ACTIVITY_SUMMARY = exports.PO_JOB_SUMMARY_DISCREPANCY_ACTIVITY_SUMMARY = void 0;
+exports.IMMEDIATE_PO_CONFIRMATION_WINDOW_MINUTES = exports.CHARLES_WAIT_EMAIL_LOG_MESSAGE = exports.DEFAULT_CHARLES_EMAIL = exports.PO_JOB_SUMMARY_MISSING_ACTIVITY_SUMMARY = exports.PO_JOB_SUMMARY_DISCREPANCY_ACTIVITY_SUMMARY = void 0;
+exports.isImmediatePoConfirmation = isImmediatePoConfirmation;
 exports.resetCharlesAwaitJobSummaryEmailCache = resetCharlesAwaitJobSummaryEmailCache;
 exports.resetConfirmedPoAuditSweepState = resetConfirmedPoAuditSweepState;
 exports.extractSoNameFromOrigin = extractSoNameFromOrigin;
@@ -29,6 +30,35 @@ exports.PO_JOB_SUMMARY_DISCREPANCY_ACTIVITY_SUMMARY = 'PO PROCUREMENT MISMATCH: 
 exports.PO_JOB_SUMMARY_MISSING_ACTIVITY_SUMMARY = 'AWAIT JOB SUMMARY ATTACHMENT BEFORE APPROVING PO';
 exports.DEFAULT_CHARLES_EMAIL = 'charles@urbanvibeinteriordesign.co.ke';
 exports.CHARLES_WAIT_EMAIL_LOG_MESSAGE = 'Emailed Charles to wait for Job Summary on confirmed PO';
+exports.IMMEDIATE_PO_CONFIRMATION_WINDOW_MINUTES = 30;
+/**
+ * Determines whether a PO audit represents an immediate PO confirmation (just confirmed
+ * within the last 30 minutes via PO webhook or near-real-time sweep) vs. a later/older
+ * check on an already-old PO or another trigger.
+ *
+ * Only immediate PO confirmations on POs with a connected Sales Order should email Charles
+ * and create "CHARLES IS WAITING FOR JOB SUMMARY"; older checks and other triggers fall back
+ * to the standard "UPLOAD JOB SUMMARY" activity.
+ */
+function isImmediatePoConfirmation(po, options) {
+    const trigger = options?.triggerSource || 'manual';
+    if (trigger !== 'po_webhook' && trigger !== 'background_sweep') {
+        return false;
+    }
+    const nowMs = Number.isFinite(Number(options?.nowMs)) ? Number(options?.nowMs) : Date.now();
+    const windowMinutes = Math.max(1, Number.isFinite(Number(options?.windowMinutes))
+        ? Number(options?.windowMinutes)
+        : exports.IMMEDIATE_PO_CONFIRMATION_WINDOW_MINUTES);
+    const confirmedStamp = po.date_approve || po.date_order || null;
+    const confirmedMs = (0, jobSummaryReminderService_1.parseOdooUtcDateMs)(confirmedStamp);
+    if (confirmedMs <= 0) {
+        // Only trust missing confirmation timestamp on a direct PO confirmation webhook
+        return trigger === 'po_webhook';
+    }
+    const ageMs = nowMs - confirmedMs;
+    // Allow tiny clock skew (-5 min) up to windowMinutes after confirmation
+    return ageMs >= -5 * 60 * 1000 && ageMs <= windowMinutes * 60 * 1000;
+}
 const emailedCharlesPoKeys = new Set();
 const auditedConfirmedPoWriteDates = new Map();
 let lastConfirmedPoSweepMs = 0;
@@ -470,7 +500,7 @@ function comparePoLinesWithSheetMaterials(poLines, sheetMaterials, edgingItems =
 async function auditPurchaseOrderAgainstJobSummary(client, purchaseOrderId, providedParsed, options) {
     let po = options?.preloadedPo;
     if (!po) {
-        const orders = await client.readRecords('purchase.order', [purchaseOrderId], ['id', 'name', 'state', 'origin', 'company_id', 'user_id', 'create_uid']);
+        const orders = await client.readRecords('purchase.order', [purchaseOrderId], ['id', 'name', 'state', 'origin', 'company_id', 'user_id', 'create_uid', 'date_approve', 'date_order']);
         po = orders[0];
     }
     if (!po) {
@@ -582,15 +612,24 @@ async function auditPurchaseOrderAgainstJobSummary(client, purchaseOrderId, prov
             parsed = latestExtracted.resultJson;
         }
     }
-    // CASE 1: Job Summary is NOT FOUND
+    // CASE 1: Job Summary is NOT FOUND (and PO has a connected Sales Order `so`)
     // Rule:
-    // 1. Email Charles to wait for the Job Summary PDF before approving/releasing the confirmed PO.
-    // 2. ALWAYS create a To-Do activity ("CHARLES IS WAITING FOR JOB SUMMARY") on the Sales Order
-    //    assigned to the responsible salesperson (upgrading any generic "UPLOAD JOB SUMMARY" without duplicating).
-    // 3. Post at most ONE concise "Job Summary Required for PO ..." chatter note on the Sales Order.
+    // - Immediate PO confirmation (within 30m of confirmation via PO webhook or near-real-time sweep):
+    //   1. Email Charles to wait for the Job Summary PDF before approving/releasing the confirmed PO.
+    //   2. ALWAYS create "CHARLES IS WAITING FOR JOB SUMMARY" on the Sales Order assigned to the
+    //      responsible salesperson (superseding any generic "UPLOAD JOB SUMMARY" without duplicating).
+    // - Older PO check or non-immediate trigger (e.g. boot/backfill check on an old PO):
+    //   1. Do NOT email Charles and do NOT use "CHARLES IS WAITING FOR JOB SUMMARY".
+    //   2. Create the standard "UPLOAD JOB SUMMARY" activity on the Sales Order for the responsible
+    //      salesperson only if no open missing-Job-Summary activity already exists.
+    // - In both cases: post at most ONE concise "Job Summary Required for PO ..." chatter note on the SO.
     if (!parsed || (!parsed.sheetMaterials?.length && !parsed.items?.length)) {
         return (0, jobSummaryReminderService_1.withSaleOrderMissingJsLock)(so.id, async () => {
-            const charlesUser = await findOdooUserByTerm(client, 'Charles');
+            const immediatePoConfirm = isImmediatePoConfirmation(po, {
+                triggerSource: options?.triggerSource,
+                nowMs: options?.nowMs,
+            });
+            const charlesUser = immediatePoConfirm ? await findOdooUserByTerm(client, 'Charles') : null;
             const targetResponsibleUserId = soResponsibleUserId || buyerUserId || charlesUser?.userId || null;
             // Check open activities directly on the Sales Order
             const openSoActivities = await (0, odooActivityService_1.findOpenActivities)(client, {
@@ -598,44 +637,76 @@ async function auditPurchaseOrderAgainstJobSummary(client, purchaseOrderId, prov
                 recordId: so.id,
             }).catch(() => []);
             const existingCharlesWaitingActivity = openSoActivities.find((act) => (0, odooActivityService_1.stripSummaryTimestamp)(String(act.summary || '')).includes(jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY.toLowerCase()));
+            const existingAnyMissingJsSoActivity = openSoActivities.find((act) => (0, jobSummaryReminderService_1.isMissingJobSummaryActivitySummary)(act.summary));
             let activityCreated = false;
-            let activityId = existingCharlesWaitingActivity?.id || null;
-            if (targetResponsibleUserId && !existingCharlesWaitingActivity) {
-                // Supersede any generic open missing-JS activity on the SO so there is strictly 1 clean urgent activity
-                const genericSoActivityIds = openSoActivities
-                    .filter((act) => (0, jobSummaryReminderService_1.isMissingJobSummaryActivitySummary)(act.summary))
-                    .map((act) => act.id);
-                if (genericSoActivityIds.length > 0) {
-                    await (0, odooActivityService_1.closeActivities)(client, genericSoActivityIds, `Superseded by urgent "${jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY}" activity for confirmed PO ${po.name}.`).catch(() => undefined);
+            let activityId = null;
+            let activitySummaryUsed = immediatePoConfirm
+                ? jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY
+                : jobSummaryReminderService_1.JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY;
+            if (immediatePoConfirm) {
+                activityId = existingCharlesWaitingActivity?.id || null;
+                if (targetResponsibleUserId && !existingCharlesWaitingActivity) {
+                    // Supersede any generic open missing-JS activity on the SO so there is strictly 1 clean urgent activity
+                    const genericSoActivityIds = openSoActivities
+                        .filter((act) => (0, jobSummaryReminderService_1.isMissingJobSummaryActivitySummary)(act.summary))
+                        .map((act) => act.id);
+                    if (genericSoActivityIds.length > 0) {
+                        await (0, odooActivityService_1.closeActivities)(client, genericSoActivityIds, `Superseded by urgent "${jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY}" activity for confirmed PO ${po.name}.`).catch(() => undefined);
+                    }
+                    const createdId = await (0, odooActivityService_1.createTodoActivity)(client, {
+                        modelName: 'sale.order',
+                        recordId: so.id,
+                        userId: targetResponsibleUserId,
+                        summary: jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY,
+                        noteLines: [
+                            `Purchase Order ${po.name} is confirmed for Sales Order ${so.name}, and Charles is waiting for the Job Summary PDF before approving/releasing the PO.`,
+                            `Please attach the Job Summary PDF ASAP in this Sales Order's log notes.`,
+                        ],
+                    });
+                    (0, jobSummaryReminderService_1.recordMissingJobSummaryActivityCreated)(so.id, createdId);
+                    activityCreated = true;
+                    activityId = createdId;
                 }
-                const createdId = await (0, odooActivityService_1.createTodoActivity)(client, {
-                    modelName: 'sale.order',
-                    recordId: so.id,
-                    userId: targetResponsibleUserId,
-                    summary: jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY,
-                    noteLines: [
-                        `Purchase Order ${po.name} is confirmed for Sales Order ${so.name}, and Charles is waiting for the Job Summary PDF before approving/releasing the PO.`,
-                        `Please attach the Job Summary PDF ASAP in this Sales Order's log notes.`,
-                    ],
-                });
-                (0, jobSummaryReminderService_1.recordMissingJobSummaryActivityCreated)(so.id, createdId);
-                activityCreated = true;
-                activityId = createdId;
+                else if (existingCharlesWaitingActivity) {
+                    (0, jobSummaryReminderService_1.recordMissingJobSummaryActivityCreated)(so.id, existingCharlesWaitingActivity.id);
+                }
             }
-            else if (existingCharlesWaitingActivity) {
-                (0, jobSummaryReminderService_1.recordMissingJobSummaryActivityCreated)(so.id, existingCharlesWaitingActivity.id);
+            else {
+                // Older PO check or non-immediate trigger: use normal UPLOAD JOB SUMMARY without duplicating
+                activityId = existingAnyMissingJsSoActivity?.id || null;
+                if (targetResponsibleUserId && !existingAnyMissingJsSoActivity) {
+                    const createdId = await (0, odooActivityService_1.createTodoActivity)(client, {
+                        modelName: 'sale.order',
+                        recordId: so.id,
+                        userId: targetResponsibleUserId,
+                        summary: jobSummaryReminderService_1.JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY,
+                        noteLines: [
+                            `Sales Order: ${so.name} (linked to confirmed Purchase Order ${po.name})`,
+                            `No matching Job Summary PDF was found. Please attach the Job Summary PDF ASAP in this log note area.`,
+                        ],
+                    });
+                    (0, jobSummaryReminderService_1.recordMissingJobSummaryActivityCreated)(so.id, createdId);
+                    activityCreated = true;
+                    activityId = createdId;
+                }
+                else if (existingAnyMissingJsSoActivity) {
+                    activitySummaryUsed = String(existingAnyMissingJsSoActivity.summary || jobSummaryReminderService_1.JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY);
+                    (0, jobSummaryReminderService_1.recordMissingJobSummaryActivityCreated)(so.id, existingAnyMissingJsSoActivity.id);
+                }
             }
-            // Email Charles to wait for the Job Summary PDF before approving/releasing this confirmed PO
-            const charlesEmailResult = await sendCharlesAwaitJobSummaryEmail({
-                poId: po.id,
-                poName: po.name,
-                soId: so.id,
-                soName: so.name,
-                clientName,
-                salespersonName,
-                charlesUser,
-                emailSender: options?.emailSender,
-            });
+            // Only email Charles on immediate PO confirmation (not on old PO catch-up checks or other triggers)
+            const charlesEmailResult = immediatePoConfirm
+                ? await sendCharlesAwaitJobSummaryEmail({
+                    poId: po.id,
+                    poName: po.name,
+                    soId: so.id,
+                    soName: so.name,
+                    clientName,
+                    salespersonName,
+                    charlesUser,
+                    emailSender: options?.emailSender,
+                })
+                : { sent: false, reason: 'not_immediate_po_confirmation', recipient: exports.DEFAULT_CHARLES_EMAIL };
             // Post ONLY ONE clean "Job Summary Required for PO ..." note on the Sales Order chatter (never mirrored from PO chatter)
             const soNoteResult = await (0, jobSummaryReminderService_1.postSingleMissingJobSummarySaleOrderNote)(client, {
                 saleOrderId: so.id,
@@ -646,9 +717,11 @@ async function auditPurchaseOrderAgainstJobSummary(client, purchaseOrderId, prov
                 poName: po.name,
                 soId: so.id,
                 soName: so.name,
+                triggerSource: options?.triggerSource || 'manual',
+                immediatePoConfirm,
                 assignedUserId: targetResponsibleUserId,
                 salespersonName,
-                activitySummary: jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY,
+                activitySummary: activitySummaryUsed,
                 activityCreated,
                 activityId,
                 charlesEmailSent: charlesEmailResult.sent,
@@ -666,9 +739,13 @@ async function auditPurchaseOrderAgainstJobSummary(client, purchaseOrderId, prov
                 shortfalls: [`Job Summary not found for associated Sales Order ${so.name}.`],
                 verifiedItems: [],
                 actionTaken: 'no_job_summary_found',
-                summary: activityCreated
-                    ? `No Job Summary found for ${so.name}. Emailed Charles (${charlesEmailResult.reason}) and created "${jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY}" activity for ${salespersonName} on ${so.name}.`
-                    : `No Job Summary found for ${so.name}. Emailed Charles (${charlesEmailResult.reason}); "${jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY}" activity already open on ${so.name}.`,
+                summary: immediatePoConfirm
+                    ? activityCreated
+                        ? `No Job Summary found for ${so.name}. Emailed Charles (${charlesEmailResult.reason}) and created "${jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY}" activity for ${salespersonName} on ${so.name}.`
+                        : `No Job Summary found for ${so.name}. Emailed Charles (${charlesEmailResult.reason}); "${jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY}" activity already open on ${so.name}.`
+                    : activityCreated
+                        ? `No Job Summary found for ${so.name} (older PO check for ${po.name}). Created standard "${jobSummaryReminderService_1.JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY}" activity for ${salespersonName} on ${so.name}.`
+                        : `No Job Summary found for ${so.name} (older PO check for ${po.name}). Missing Job Summary activity already open on ${so.name}.`,
             };
         });
     }
@@ -981,6 +1058,7 @@ async function auditLinkedPurchaseOrdersForSaleOrder(client, saleOrderId, parsed
                 preloadedPoLines,
                 preloadedOtherPoLines,
                 skipWorkOrderReconciliation: Boolean(options?.skipWorkOrderReconciliation) || index > 0,
+                triggerSource: 'so_job_summary',
             });
             results.push(res);
         }
@@ -1016,7 +1094,7 @@ async function runConfirmedPoAuditSweep(client, options = {}) {
             ['origin', '!=', false],
             ['write_date', '>=', sinceDate],
         ],
-        fields: ['id', 'name', 'state', 'origin', 'company_id', 'user_id', 'create_uid', 'write_date', 'date_order'],
+        fields: ['id', 'name', 'state', 'origin', 'company_id', 'user_id', 'create_uid', 'write_date', 'date_approve', 'date_order'],
         limit: maxPos,
         order: 'write_date desc, id desc',
     });
@@ -1047,6 +1125,8 @@ async function runConfirmedPoAuditSweep(client, options = {}) {
                     origin: String(po.origin || ''),
                 },
                 emailSender: options.emailSender,
+                triggerSource: 'background_sweep',
+                nowMs,
             });
             auditedConfirmedPoWriteDates.set(po.id, stamp);
             auditedPos += 1;
