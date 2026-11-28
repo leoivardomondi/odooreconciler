@@ -151,6 +151,8 @@
                   <button type="button" class="btn btn-sm rounded-pill px-3 py-1 active fw-semibold"
                     data-supply-filter="all">All</button>
                   <button type="button" class="btn btn-sm rounded-pill px-2.5 py-1 text-secondary fw-semibold"
+                    data-supply-filter="pending">Unmatched</button>
+                  <button type="button" class="btn btn-sm rounded-pill px-2.5 py-1 text-secondary fw-semibold"
                     data-supply-filter="client">Client</button>
                   <button type="button" class="btn btn-sm rounded-pill px-2.5 py-1 text-secondary fw-semibold"
                     data-supply-filter="purchase">PO</button>
@@ -706,8 +708,24 @@
           });
         });
 
-        // Handle deep-link to date anchor (?date=YYYY-MM-DD or #date-YYYY-MM-DD)
+        // Handle deep-link to supply filter (?supply=pending|client|purchase) and date anchor (?date=YYYY-MM-DD or #date-YYYY-MM-DD)
         const urlParams = new URLSearchParams(window.location.search);
+        const initialSupply = String(urlParams.get('supply') || '').trim().toLowerCase();
+        if (initialSupply && ['all', 'pending', 'client', 'purchase'].includes(initialSupply)) {
+          const matchingSupplyBtn = Array.from(filterButtons).find(function (b) {
+            return b.getAttribute('data-supply-filter') === initialSupply;
+          });
+          if (matchingSupplyBtn) {
+            filterButtons.forEach(function (b) {
+              b.classList.remove('active');
+              b.classList.add('text-secondary');
+            });
+            matchingSupplyBtn.classList.add('active');
+            matchingSupplyBtn.classList.remove('text-secondary');
+            currentSupplyFilter = initialSupply;
+            applyFilters();
+          }
+        }
         const targetDate = urlParams.get('date');
         const hash = window.location.hash;
 

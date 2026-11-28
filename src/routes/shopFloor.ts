@@ -101,6 +101,7 @@ import {
 } from '../services/boardIntakeEmailNotificationService';
 import { syncShopFloorOperatorAccess, syncShopFloorOperatorsData } from '../services/shopFloorOperatorAccessSyncService';
 import { syncPendingProcessesFromOdoo } from '../services/shopFloorPendingSyncService';
+import { getRotatedOperatorActionPopup } from '../services/operatorActionPopupService';
 import { extractSoNameFromOrigin } from '../services/poJobSummaryAuditService';
 import { isCuttingProductOrWorkOrder } from '../services/workOrderQuantityReconciliationService';
 import { selectBestBoardComponent } from '../services/cuttingBoMReconciliationService';
@@ -4266,6 +4267,65 @@ router.post('/public/shop-floor/work-order/:id/action', requireAuthorizedShopFlo
 router.post('/public/shop-floor/work-order/:id/start', requireAuthorizedShopFloorDevice, (req: Request, res: Response) => { req.body.action = 'start'; return handlePublicWorkOrderAction(req, res); });
 router.post('/public/shop-floor/work-order/:id/pause', requireAuthorizedShopFloorDevice, (req: Request, res: Response) => { req.body.action = 'pause'; return handlePublicWorkOrderAction(req, res); });
 router.post('/public/shop-floor/work-order/:id/finish', requireAuthorizedShopFloorDevice, (req: Request, res: Response) => { req.body.action = 'finish'; return handlePublicWorkOrderAction(req, res); });
+
+router.get('/public/shop-floor/operator-popups', requireAuthorizedShopFloorDevice, async (req: Request, res: Response) => {
+  try {
+    const lastShownId = typeof req.query.lastShown === 'string' ? req.query.lastShown.trim() : null;
+    const cachedShared = shopFloorCache.get<{ workOrders?: any[] }>('shop-floor:shared-work-orders:v1');
+    const result = await getRotatedOperatorActionPopup({
+      surface: 'public',
+      lastShownId,
+      cachedWorkOrders: cachedShared?.workOrders,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      ...result,
+      checkedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      popup: null,
+      position: 0,
+      total: 0,
+      availableIds: [],
+      error: err instanceof Error ? err.message : 'Could not load operator reminder popup.',
+    });
+  }
+});
+
+router.get('/shop-floor/api/operator-popups', async (req: Request, res: Response) => {
+  if (!req.authUser) {
+    res.status(401).json({ ok: false, popup: null, position: 0, total: 0, availableIds: [] });
+    return;
+  }
+  try {
+    const lastShownId = typeof req.query.lastShown === 'string' ? req.query.lastShown.trim() : null;
+    const cachedShared = shopFloorCache.get<{ workOrders?: any[] }>('shop-floor:shared-work-orders:v1');
+    const result = await getRotatedOperatorActionPopup({
+      surface: 'authenticated',
+      authUser: req.authUser,
+      lastShownId,
+      cachedWorkOrders: cachedShared?.workOrders,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      ...result,
+      checkedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      popup: null,
+      position: 0,
+      total: 0,
+      availableIds: [],
+      error: err instanceof Error ? err.message : 'Could not load operator reminder popup.',
+    });
+  }
+});
 
 
 /**

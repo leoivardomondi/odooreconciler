@@ -53,6 +53,7 @@ const boardIntakeSyncService_1 = require("../services/boardIntakeSyncService");
 const boardIntakeEmailNotificationService_1 = require("../services/boardIntakeEmailNotificationService");
 const shopFloorOperatorAccessSyncService_1 = require("../services/shopFloorOperatorAccessSyncService");
 const shopFloorPendingSyncService_1 = require("../services/shopFloorPendingSyncService");
+const operatorActionPopupService_1 = require("../services/operatorActionPopupService");
 const poJobSummaryAuditService_1 = require("../services/poJobSummaryAuditService");
 const workOrderQuantityReconciliationService_1 = require("../services/workOrderQuantityReconciliationService");
 const cuttingBoMReconciliationService_1 = require("../services/cuttingBoMReconciliationService");
@@ -3659,6 +3660,65 @@ router.post('/public/shop-floor/work-order/:id/action', shopFloorDeviceAuthServi
 router.post('/public/shop-floor/work-order/:id/start', shopFloorDeviceAuthService_1.requireAuthorizedShopFloorDevice, (req, res) => { req.body.action = 'start'; return handlePublicWorkOrderAction(req, res); });
 router.post('/public/shop-floor/work-order/:id/pause', shopFloorDeviceAuthService_1.requireAuthorizedShopFloorDevice, (req, res) => { req.body.action = 'pause'; return handlePublicWorkOrderAction(req, res); });
 router.post('/public/shop-floor/work-order/:id/finish', shopFloorDeviceAuthService_1.requireAuthorizedShopFloorDevice, (req, res) => { req.body.action = 'finish'; return handlePublicWorkOrderAction(req, res); });
+router.get('/public/shop-floor/operator-popups', shopFloorDeviceAuthService_1.requireAuthorizedShopFloorDevice, async (req, res) => {
+    try {
+        const lastShownId = typeof req.query.lastShown === 'string' ? req.query.lastShown.trim() : null;
+        const cachedShared = exports.shopFloorCache.get('shop-floor:shared-work-orders:v1');
+        const result = await (0, operatorActionPopupService_1.getRotatedOperatorActionPopup)({
+            surface: 'public',
+            lastShownId,
+            cachedWorkOrders: cachedShared?.workOrders,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+            ok: true,
+            ...result,
+            checkedAt: new Date().toISOString(),
+        });
+    }
+    catch (err) {
+        res.status(500).json({
+            ok: false,
+            popup: null,
+            position: 0,
+            total: 0,
+            availableIds: [],
+            error: err instanceof Error ? err.message : 'Could not load operator reminder popup.',
+        });
+    }
+});
+router.get('/shop-floor/api/operator-popups', async (req, res) => {
+    if (!req.authUser) {
+        res.status(401).json({ ok: false, popup: null, position: 0, total: 0, availableIds: [] });
+        return;
+    }
+    try {
+        const lastShownId = typeof req.query.lastShown === 'string' ? req.query.lastShown.trim() : null;
+        const cachedShared = exports.shopFloorCache.get('shop-floor:shared-work-orders:v1');
+        const result = await (0, operatorActionPopupService_1.getRotatedOperatorActionPopup)({
+            surface: 'authenticated',
+            authUser: req.authUser,
+            lastShownId,
+            cachedWorkOrders: cachedShared?.workOrders,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+            ok: true,
+            ...result,
+            checkedAt: new Date().toISOString(),
+        });
+    }
+    catch (err) {
+        res.status(500).json({
+            ok: false,
+            popup: null,
+            position: 0,
+            total: 0,
+            availableIds: [],
+            error: err instanceof Error ? err.message : 'Could not load operator reminder popup.',
+        });
+    }
+});
 /**
  * GET /shop-floor/boards — Board Intake & Auto-Reserve dashboard.
  */

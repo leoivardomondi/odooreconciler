@@ -1327,6 +1327,7 @@ syncPwaAppBadge();
 setupPwaBadgeRefresh();
 setupExpectedBoardAlertNotifications();
 setupHourlyShopFloorTaskNotifications();
+setupOperatorActionPopups();
 setupConfirmDialogs();
 setupPopupErrors();
 
@@ -1529,4 +1530,271 @@ function escapeHtml(text) {
   var div = document.createElement('div');
   div.appendChild(document.createTextNode(text));
   return div.innerHTML;
+}
+
+// ─── Operator Action Rotating Popups (One at a Time per Access) ──────
+
+function setupOperatorActionPopups() {
+  var pathname = String(window.location.pathname || '').replace(/\/+$/, '') || '/';
+  var isPublicSurface = (
+    pathname === '/public/shop-floor'
+    || pathname === '/public-shop-floor'
+    || pathname === '/public/board-logs'
+    || pathname === '/board-logs'
+  );
+  var isAuthenticatedOperatorSurface = (
+    pathname === '/shop-floor'
+    || pathname === '/shop-floor/boards'
+    || pathname === '/shop-floor/receipts'
+    || pathname === '/shop-floor/deliveries'
+  );
+
+  if (!isPublicSurface && !isAuthenticatedOperatorSurface) {
+    return;
+  }
+
+  var ROTATION_STORAGE_KEY = 'uv_operator_action_popup_rotation_v1';
+  var VISIT_STORAGE_KEY = 'uv_operator_action_popup_visit_v1';
+  var MIN_NEW_VISIT_GAP_MS = 45 * 1000;       // Avoid double-pop during rapid redirect/reload
+  var SAME_TAB_RETURN_COOLDOWN_MS = 15 * 60 * 1000; // Rotate on return after 15 min on long-lived kiosk tabs
+  var inFlight = false;
+
+  function readRotationState() {
+    try {
+      var raw = window.localStorage.getItem(ROTATION_STORAGE_KEY);
+      if (!raw) return { lastShownId: null, lastShownAt: 0 };
+      var parsed = JSON.parse(raw);
+      return {
+        lastShownId: typeof parsed.lastShownId === 'string' ? parsed.lastShownId : null,
+        lastShownAt: Number(parsed.lastShownAt || 0) || 0,
+      };
+    } catch (_e) {
+      return { lastShownId: null, lastShownAt: 0 };
+    }
+  }
+
+  function writeRotationState(id) {
+    var now = Date.now();
+    try {
+      window.localStorage.setItem(ROTATION_STORAGE_KEY, JSON.stringify({
+        lastShownId: id,
+        lastShownAt: now,
+      }));
+    } catch (_e) {}
+    try {
+      window.sessionStorage.setItem(VISIT_STORAGE_KEY, JSON.stringify({
+        shown: true,
+        lastShownId: id,
+        shownAt: now,
+      }));
+    } catch (_e) {}
+  }
+
+  function hasShownThisVisit() {
+    try {
+      var raw = window.sessionStorage.getItem(VISIT_STORAGE_KEY);
+      if (!raw) return false;
+      var parsed = JSON.parse(raw);
+      return Boolean(parsed && parsed.shown);
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function isAnotherModalOpen() {
+    return Boolean(document.querySelector('.modal.show, .confirm-overlay, .operator-action-popup-overlay'));
+  }
+
+  function popupIconSvg(id) {
+    if (id === 'match_unmatched_boards') return '&#128279;';
+    if (id === 'log_overdue_boards') return '&#128230;';
+    return '&#9881;';
+  }
+
+  function renderOperatorActionPopup(payload) {
+    var popup = payload && payload.popup;
+    if (!popup || !popup.id) return;
+    if (isAnotherModalOpen()) return;
+
+    writeRotationState(popup.id);
+
+    var tone = ['warning', 'danger', 'primary'].includes(popup.tone) ? popup.tone : 'primary';
+    var ctaClass = tone === 'danger'
+      ? 'btn btn-danger fw-bold rounded-pill px-4'
+      : (tone === 'warning' ? 'btn btn-warning fw-bold rounded-pill px-4' : 'btn btn-primary fw-bold rounded-pill px-4');
+    var items = Array.isArray(popup.items) ? popup.items : [];
+    var remainingCount = Math.max(0, Number(popup.count || 0) - items.length);
+
+    var itemsHtml = items.map(function (item) {
+      var badgeTone = ['warning', 'danger', 'primary'].includes(item.badgeTone) ? item.badgeTone : tone;
+      var badgeHtml = item.badge
+        ? '<span class="operator-action-popup-badge operator-action-popup-badge--' + badgeTone + '">' + escapeHtml(String(item.badge)) + '</span>'
+        : '';
+      return (
+        '<li class="operator-action-popup-item">' +
+          '<div class="operator-action-popup-item-copy">' +
+            '<div class="operator-action-popup-item-primary">' + escapeHtml(String(item.primary || '')) + '</div>' +
+            '<div class="operator-action-popup-item-secondary">' + escapeHtml(String(item.secondary || '')) + '</div>' +
+          '</div>' +
+          badgeHtml +
+        '</li>'
+      );
+    }).join('');
+
+    var moreHtml = remainingCount > 0
+      ? '<div class="operator-action-popup-more">+ ' + remainingCount + ' more item' + (remainingCount === 1 ? '' : 's') + ' waiting</div>'
+      : '';
+
+    var position = Number(payload.position || 1);
+    var total = Number(payload.total || 1);
+    var metaText = total > 1
+      ? ('Reminder ' + position + ' of ' + total + ' · Rotates on your next visit')
+      : 'Operator action reminder';
+
+    var overlay = document.createElement('div');
+    overlay.className = 'operator-action-popup-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-labelledby', 'operatorActionPopupTitle');
+    overlay.innerHTML =
+      '<div class="operator-action-popup-card operator-action-popup-card--' + tone + '">' +
+        '<div class="operator-action-popup-header">' +
+          '<div class="operator-action-popup-head-left">' +
+            '<span class="operator-action-popup-icon" aria-hidden="true">' + popupIconSvg(popup.id) + '</span>' +
+            '<div>' +
+              '<div class="operator-action-popup-eyebrow">' + escapeHtml(String(popup.eyebrow || 'ACTION NEEDED')) + '</div>' +
+              '<h5 class="operator-action-popup-title" id="operatorActionPopupTitle">' + escapeHtml(String(popup.title || 'Pending Operator Action')) + '</h5>' +
+            '</div>' +
+          '</div>' +
+          '<button type="button" class="operator-action-popup-close" aria-label="Close">&times;</button>' +
+        '</div>' +
+        '<div class="operator-action-popup-body">' +
+          '<p class="operator-action-popup-summary">' + escapeHtml(String(popup.summary || '')) + '</p>' +
+          (itemsHtml ? '<ul class="operator-action-popup-list">' + itemsHtml + '</ul>' : '') +
+          moreHtml +
+        '</div>' +
+        '<div class="operator-action-popup-footer">' +
+          '<div class="operator-action-popup-actions">' +
+            '<button type="button" class="btn btn-outline-secondary rounded-pill px-3 operator-popup-later-btn">Later</button>' +
+            '<button type="button" class="' + ctaClass + ' operator-popup-action-btn">' + escapeHtml(String(popup.actionLabel || 'Open')) + '</button>' +
+          '</div>' +
+          '<div class="operator-action-popup-meta">' +
+            '<span>' + escapeHtml(metaText) + '</span>' +
+            '<span>' + escapeHtml(String(popup.count || 0)) + ' pending</span>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    function closePopup() {
+      document.removeEventListener('keydown', onKeyDown, true);
+      overlay.remove();
+    }
+
+    function onKeyDown(ev) {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        closePopup();
+      }
+    }
+
+    overlay.querySelector('.operator-action-popup-close').addEventListener('click', closePopup);
+    overlay.querySelector('.operator-popup-later-btn').addEventListener('click', closePopup);
+    overlay.addEventListener('click', function (ev) {
+      if (ev.target === overlay) closePopup();
+    });
+
+    overlay.querySelector('.operator-popup-action-btn').addEventListener('click', function () {
+      var targetUrl = String(popup.actionUrl || '').trim();
+      closePopup();
+      if (!targetUrl) return;
+
+      // Smart same-page focus when operator is already on the target screen
+      if (popup.id === 'match_unmatched_boards' && (pathname === '/public/board-logs' || pathname === '/board-logs')) {
+        var pendingBtn = document.querySelector('#supplyFilterGroup [data-supply-filter="pending"]');
+        if (pendingBtn instanceof HTMLElement) {
+          pendingBtn.click();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        }
+      }
+      if (popup.id === 'undone_manufacturings' && (pathname === '/public/shop-floor' || pathname === '/public-shop-floor')) {
+        var areaEl = document.getElementById('operationAreasContainer');
+        if (areaEl) {
+          areaEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return;
+        }
+      }
+      if (popup.id === 'undone_manufacturings' && pathname === '/shop-floor') {
+        var moEl = document.getElementById('manufacturing-orders');
+        if (moEl) {
+          moEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return;
+        }
+      }
+
+      window.location.assign(targetUrl);
+    });
+
+    document.addEventListener('keydown', onKeyDown, true);
+    document.body.appendChild(overlay);
+  }
+
+  async function maybeShowNextPopup(trigger) {
+    if (inFlight || document.hidden || isAnotherModalOpen()) return;
+    var state = readRotationState();
+    var now = Date.now();
+    var elapsed = now - (state.lastShownAt || 0);
+
+    if (trigger === 'visit') {
+      if (hasShownThisVisit() && elapsed < SAME_TAB_RETURN_COOLDOWN_MS) return;
+      if (!hasShownThisVisit() && state.lastShownAt > 0 && elapsed < MIN_NEW_VISIT_GAP_MS) return;
+    } else {
+      // Returning to an already-open tab/kiosk at a different time
+      if (elapsed < SAME_TAB_RETURN_COOLDOWN_MS) return;
+    }
+
+    inFlight = true;
+    try {
+      var endpoint = isPublicSurface
+        ? '/public/shop-floor/operator-popups'
+        : '/shop-floor/api/operator-popups';
+      if (state.lastShownId) {
+        endpoint += '?lastShown=' + encodeURIComponent(state.lastShownId);
+      }
+
+      var response = await fetch(endpoint, {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      if (!response.ok) return;
+      var payload = await response.json();
+      if (payload && payload.ok && payload.popup) {
+        renderOperatorActionPopup(payload);
+      }
+    } catch (_err) {
+      // Non-blocking: silently retry on next access
+    } finally {
+      inFlight = false;
+    }
+  }
+
+  // Initial access check (short delay so page renders smoothly first)
+  window.setTimeout(function () {
+    maybeShowNextPopup('visit');
+  }, 900);
+
+  // Rotate to the next popup when operator returns to the open app/kiosk later
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) {
+      window.setTimeout(function () {
+        maybeShowNextPopup('return');
+      }, 600);
+    }
+  });
+  window.addEventListener('focus', function () {
+    window.setTimeout(function () {
+      maybeShowNextPopup('return');
+    }, 600);
+  });
 }
