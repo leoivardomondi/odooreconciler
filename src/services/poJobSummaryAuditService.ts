@@ -90,8 +90,8 @@ const auditedConfirmedPoWriteDates = new Map<number, string>();
 let lastConfirmedPoSweepMs = 0;
 let initialConfirmedPoSweepDone = false;
 let confirmedPoSweepInFlight: Promise<ConfirmedPoAuditSweepResult> | null = null;
-const CONFIRMED_PO_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
-const CONFIRMED_PO_SWEEP_LOOKBACK_HOURS = 48;
+const CONFIRMED_PO_SWEEP_INTERVAL_MS = 30 * 1000;
+const CONFIRMED_PO_SWEEP_LOOKBACK_HOURS = 1;
 const CONFIRMED_PO_INITIAL_LOOKBACK_HOURS = 24 * 7;
 
 export function resetCharlesAwaitJobSummaryEmailCache() {

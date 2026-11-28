@@ -18,11 +18,13 @@ const odooClient_1 = require("./odooClient");
 const poJobSummaryAuditService_1 = require("./poJobSummaryAuditService");
 const stockProcessingService_1 = require("./stockProcessingService");
 const WATCHER_INTERVAL_MS = 90 * 1000; // Check every 90s for freshly uploaded Job Summary PDFs
+const PO_REALTIME_FALLBACK_INTERVAL_MS = 30 * 1000; // Ultra-lightweight 30s fallback for freshly confirmed POs
 const WATCHER_LOOKBACK_HOURS = 48;
 const WATCHER_MAX_ORDERS_PER_PASS = 5;
 const WATCHER_RETRY_COOLDOWN_MS = 15 * 60 * 1000; // Retry failed attachment after 15m
 const PO_AUDIT_TIMEOUT_MS = 45_000;
 let watcherTimer = null;
+let poWatcherTimer = null;
 let watcherPassRunning = false;
 const activeOrderProcessingIds = new Set();
 const recentAttemptTimestamps = new Map(); // attachmentId -> lastAttemptMs
@@ -371,18 +373,37 @@ async function runJobSummaryFastWatcherPass() {
     }
 }
 function startJobSummaryFastWatcherInterval() {
-    if (watcherTimer)
-        return;
-    // Run an initial check shortly after startup, then every 90s
-    void runJobSummaryFastWatcherPass().catch(() => undefined);
-    watcherTimer = setInterval(() => {
+    if (!watcherTimer) {
+        // Run an initial check shortly after startup, then every 90s
         void runJobSummaryFastWatcherPass().catch(() => undefined);
-    }, WATCHER_INTERVAL_MS);
-    watcherTimer.unref?.();
+        watcherTimer = setInterval(() => {
+            void runJobSummaryFastWatcherPass().catch(() => undefined);
+        }, WATCHER_INTERVAL_MS);
+        watcherTimer.unref?.();
+    }
+    if (!poWatcherTimer) {
+        // Dedicated 30s realtime fallback poller for freshly confirmed POs (in case an Odoo webhook is dropped)
+        poWatcherTimer = setInterval(() => {
+            if ((0, odooClient_1.isOdooTrafficPaused)())
+                return;
+            void (async () => {
+                const settings = await (0, repositories_1.getSettings)();
+                if (!(0, helpers_1.hasOdooConfiguration)(settings))
+                    return;
+                const client = new odooClient_1.OdooClient(settings.odoo);
+                await (0, poJobSummaryAuditService_1.maybeRunConfirmedPoAuditSweep)(client);
+            })().catch(() => undefined);
+        }, PO_REALTIME_FALLBACK_INTERVAL_MS);
+        poWatcherTimer.unref?.();
+    }
 }
 function stopJobSummaryFastWatcherInterval() {
     if (watcherTimer) {
         clearInterval(watcherTimer);
         watcherTimer = null;
+    }
+    if (poWatcherTimer) {
+        clearInterval(poWatcherTimer);
+        poWatcherTimer = null;
     }
 }

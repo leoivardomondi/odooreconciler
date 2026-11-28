@@ -26,6 +26,7 @@ import {
   type CharlesAwaitEmailPayload,
 } from './poJobSummaryAuditService';
 import { isRoutineSalesOrderOutcome } from './schedulerService';
+import { extractOdooWebhookPoId } from '../routes/jobs';
 import type { SalesOrderSummary } from '../models/types';
 
 async function clearSyntheticCharlesEmailLogs() {
@@ -608,5 +609,32 @@ test('Missing Job Summary Reminder & Note Unification', async (t) => {
     );
 
     await clearSyntheticCharlesEmailLogs();
+  });
+
+  await t.test('12. extractOdooWebhookPoId extracts Odoo native _id from purchase.order webhook payloads', () => {
+    // Exact shape sent by Odoo ir.actions.server #1682 (no `id` in webhook_field_ids -> sends `_id` & `_model`)
+    assert.equal(
+      extractOdooWebhookPoId(
+        {
+          _action: 'Send Webhook Notification(#1682)',
+          _id: 1502,
+          _model: 'purchase.order',
+          origin: 'S03993',
+          state: 'purchase',
+          company_id: 1,
+        },
+        { type: 'po' },
+      ),
+      1502,
+    );
+
+    // Works with query type=po even if _model omitted
+    assert.equal(extractOdooWebhookPoId({ _id: 1503 }, { type: 'po' }), 1503);
+
+    // Does not falsely treat account.move _id as a PO ID
+    assert.equal(
+      extractOdooWebhookPoId({ _id: 9999, _model: 'account.move' }, { type: 'po' }),
+      null,
+    );
   });
 });

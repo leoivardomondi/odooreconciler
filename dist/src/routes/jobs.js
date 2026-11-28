@@ -3,6 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.extractOdooWebhookPoId = extractOdooWebhookPoId;
 const node_crypto_1 = require("node:crypto");
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
@@ -147,6 +148,35 @@ function parsePositiveInteger(value) {
         return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
     }
     return null;
+}
+function extractOdooWebhookPoId(payload, query = {}) {
+    const rawModel = String(payload.model || payload._model || query.model || '')
+        .toLowerCase()
+        .trim();
+    const rawType = String(payload.type || query.type || '')
+        .toLowerCase()
+        .trim();
+    const isDirectPo = rawModel === 'purchase.order' || (!rawModel && rawType === 'po');
+    if (isDirectPo) {
+        return (parsePositiveInteger(payload.id) ||
+            parsePositiveInteger(payload._id) ||
+            parsePositiveInteger(payload.order_id) ||
+            parsePositiveInteger(payload.po_id) ||
+            parsePositiveInteger(query.id) ||
+            parsePositiveInteger(query._id) ||
+            parsePositiveInteger(query.order_id) ||
+            parsePositiveInteger(query.po_id));
+    }
+    return (parsePositiveInteger(payload.purchase_id) ||
+        parsePositiveInteger(payload.po_id) ||
+        parsePositiveInteger(query.po_id));
+}
+function extractPrimaryRecordId(payload, query = {}) {
+    return (parsePositiveInteger(payload.id) ||
+        parsePositiveInteger(payload._id) ||
+        parsePositiveInteger(payload.res_id) ||
+        parsePositiveInteger(query.id) ||
+        parsePositiveInteger(query._id));
 }
 function getStringField(raw, key) {
     const value = raw[key];
@@ -938,7 +968,7 @@ async function handleOdooSyncWebhook(req, res) {
         syncType: resolvedType,
         rawModel,
         rawType,
-        recordId: payload.id ?? payload.res_id ?? req.query.id ?? null,
+        recordId: payload.id ?? payload._id ?? payload.res_id ?? req.query.id ?? null,
     });
     // Respond immediately (<20ms) so Odoo Automated Action / Webhook caller never times out
     res.json({
@@ -950,8 +980,11 @@ async function handleOdooSyncWebhook(req, res) {
     // Execute background cache invalidation and targeted sync
     void (async () => {
         try {
+            const queryRecord = (req.query || {});
             if (resolvedType === 'mo') {
-                const rawWoId = parsePositiveInteger(payload.id) || parsePositiveInteger(req.query.id);
+                const rawWoId = parsePositiveInteger(payload.id) ||
+                    parsePositiveInteger(payload._id) ||
+                    parsePositiveInteger(req.query.id);
                 const targetState = String(payload.state || req.query.state || '').toLowerCase().trim();
                 let moId = null;
                 if (rawModel === 'mrp.workorder') {
@@ -964,6 +997,7 @@ async function handleOdooSyncWebhook(req, res) {
                 else {
                     moId =
                         parsePositiveInteger(payload.id) ||
+                            parsePositiveInteger(payload._id) ||
                             parsePositiveInteger(payload.mo_id) ||
                             parsePositiveInteger(payload.production_id) ||
                             parsePositiveInteger(req.query.id);
@@ -999,6 +1033,7 @@ async function handleOdooSyncWebhook(req, res) {
                 shopFloor_1.shopFloorCache.clearPrefix('shop-floor:receipts:');
                 shopFloor_1.shopFloorCache.clearPrefix('shop-floor:deliveries:');
                 const pickingId = parsePositiveInteger(payload.id) ||
+                    parsePositiveInteger(payload._id) ||
                     parsePositiveInteger(payload.picking_id) ||
                     parsePositiveInteger(req.query.id);
                 await Promise.allSettled([
@@ -1036,30 +1071,20 @@ async function handleOdooSyncWebhook(req, res) {
                     (0, repositories_1.deleteShopFloorSharedCache)('shop-floor:operators-list:v2'),
                 ]);
                 await (0, logService_1.logEvent)('info', 'Odoo attendance sync webhook processed', {
-                    recordId: payload.id ?? req.query.id ?? null,
+                    recordId: payload.id ?? payload._id ?? req.query.id ?? null,
                     employeeId: payload.employee_id ?? req.query.employee_id ?? null,
                 });
             }
             else if (resolvedType === 'po') {
-                const isDirectPo = rawModel === 'purchase.order';
-                const poId = isDirectPo
-                    ? (parsePositiveInteger(payload.id) ||
-                        parsePositiveInteger(payload.order_id) ||
-                        parsePositiveInteger(payload.po_id) ||
-                        parsePositiveInteger(req.query.id) ||
-                        parsePositiveInteger(req.query.order_id) ||
-                        parsePositiveInteger(req.query.po_id))
-                    : (parsePositiveInteger(payload.purchase_id) ||
-                        parsePositiveInteger(payload.po_id) ||
-                        parsePositiveInteger(req.query.po_id));
+                const poId = extractOdooWebhookPoId(payload, queryRecord);
                 const settings = await (0, repositories_1.getSettings)();
                 const client = new odooClient_1.OdooClient(settings.odoo);
-                const rawRecordId = parsePositiveInteger(payload.id) ||
-                    parsePositiveInteger(payload.res_id) ||
-                    parsePositiveInteger(req.query.id);
+                const rawRecordId = extractPrimaryRecordId(payload, queryRecord);
                 if (poId) {
+                    // Run PO vs Job Summary audit at high Odoo queue priority so PO confirmation checks
+                    // execute in real time (~1-2s) even if background schedulers are busy.
                     await Promise.allSettled([
-                        (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, poId, undefined, { triggerSource: 'po_webhook' }),
+                        (0, odooClient_1.runWithOdooPriority)('high', () => (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, poId, undefined, { triggerSource: 'po_webhook' })),
                         (0, crossCompanySyncService_1.syncStandaloneEtrPoToCompany3)(client, poId),
                         (0, saleOrderInvoicePaymentReminderService_1.checkSaleOrderInvoicePaymentForPurchaseOrder)(client, poId),
                     ]);
@@ -1087,22 +1112,22 @@ async function handleOdooSyncWebhook(req, res) {
                 const attachmentId = parsePositiveInteger(payload.attachment_id) ||
                     parsePositiveInteger(req.query.attachment_id) ||
                     (rawModel === 'ir.attachment'
-                        ? parsePositiveInteger(payload.id) || parsePositiveInteger(req.query.id)
+                        ? parsePositiveInteger(payload.id) || parsePositiveInteger(payload._id) || parsePositiveInteger(req.query.id)
                         : null);
                 const orderId = parsePositiveInteger(payload.order_id) ||
                     parsePositiveInteger(payload.res_id) ||
                     parsePositiveInteger(req.query.order_id) ||
                     parsePositiveInteger(req.query.res_id) ||
-                    (rawModel === 'sale.order'
-                        ? parsePositiveInteger(payload.id) || parsePositiveInteger(req.query.id)
+                    (rawModel === 'sale.order' || (!rawModel && rawType === 'so')
+                        ? parsePositiveInteger(payload.id) || parsePositiveInteger(payload._id) || parsePositiveInteger(req.query.id)
                         : null);
                 if (orderId) {
                     // Run the complete single-order Job Summary pipeline immediately (extract -> send to Odoo &
                     // adjust cutting WO quantities -> modify MO components/stock -> audit PO vs Job Summary -> close reminders)
                     // without waiting for the 15-minute scheduler cooldown or PO Bill lock.
-                    await (0, jobSummaryFastWatcherService_1.processSingleSaleOrderJobSummaryNow)(orderId, attachmentId || undefined, {
+                    await (0, odooClient_1.runWithOdooPriority)('high', () => (0, jobSummaryFastWatcherService_1.processSingleSaleOrderJobSummaryNow)(orderId, attachmentId || undefined, {
                         triggerSource: 'webhook',
-                    });
+                    }));
                     try {
                         const settings = await (0, repositories_1.getSettings)();
                         const client = new odooClient_1.OdooClient(settings.odoo);
@@ -1133,7 +1158,7 @@ async function handleOdooSyncWebhook(req, res) {
             await (0, logService_1.logEvent)('info', 'Odoo sync webhook triggered background sync completed', {
                 syncType: resolvedType,
                 model: rawModel || null,
-                recordId: payload.id ?? payload.res_id ?? req.query.id ?? null,
+                recordId: payload.id ?? payload._id ?? payload.res_id ?? req.query.id ?? null,
             });
         }
         catch (bgError) {

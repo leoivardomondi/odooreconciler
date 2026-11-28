@@ -32,12 +32,14 @@ export interface RecentJobSummaryAttachmentRow {
 }
 
 const WATCHER_INTERVAL_MS = 90 * 1000; // Check every 90s for freshly uploaded Job Summary PDFs
+const PO_REALTIME_FALLBACK_INTERVAL_MS = 30 * 1000; // Ultra-lightweight 30s fallback for freshly confirmed POs
 const WATCHER_LOOKBACK_HOURS = 48;
 const WATCHER_MAX_ORDERS_PER_PASS = 5;
 const WATCHER_RETRY_COOLDOWN_MS = 15 * 60 * 1000; // Retry failed attachment after 15m
 const PO_AUDIT_TIMEOUT_MS = 45_000;
 
 let watcherTimer: NodeJS.Timeout | null = null;
+let poWatcherTimer: NodeJS.Timeout | null = null;
 let watcherPassRunning = false;
 const activeOrderProcessingIds = new Set<number>();
 const recentAttemptTimestamps = new Map<number, number>(); // attachmentId -> lastAttemptMs
@@ -474,18 +476,37 @@ export async function runJobSummaryFastWatcherPass(): Promise<{
 }
 
 export function startJobSummaryFastWatcherInterval(): void {
-  if (watcherTimer) return;
-  // Run an initial check shortly after startup, then every 90s
-  void runJobSummaryFastWatcherPass().catch(() => undefined);
-  watcherTimer = setInterval(() => {
+  if (!watcherTimer) {
+    // Run an initial check shortly after startup, then every 90s
     void runJobSummaryFastWatcherPass().catch(() => undefined);
-  }, WATCHER_INTERVAL_MS);
-  watcherTimer.unref?.();
+    watcherTimer = setInterval(() => {
+      void runJobSummaryFastWatcherPass().catch(() => undefined);
+    }, WATCHER_INTERVAL_MS);
+    watcherTimer.unref?.();
+  }
+
+  if (!poWatcherTimer) {
+    // Dedicated 30s realtime fallback poller for freshly confirmed POs (in case an Odoo webhook is dropped)
+    poWatcherTimer = setInterval(() => {
+      if (isOdooTrafficPaused()) return;
+      void (async () => {
+        const settings = await getSettings();
+        if (!hasOdooConfiguration(settings)) return;
+        const client = new OdooClient(settings.odoo);
+        await maybeRunConfirmedPoAuditSweep(client);
+      })().catch(() => undefined);
+    }, PO_REALTIME_FALLBACK_INTERVAL_MS);
+    poWatcherTimer.unref?.();
+  }
 }
 
 export function stopJobSummaryFastWatcherInterval(): void {
   if (watcherTimer) {
     clearInterval(watcherTimer);
     watcherTimer = null;
+  }
+  if (poWatcherTimer) {
+    clearInterval(poWatcherTimer);
+    poWatcherTimer = null;
   }
 }

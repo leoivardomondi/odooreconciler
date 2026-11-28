@@ -9,6 +9,7 @@ const db_1 = require("../models/db");
 const jobSummaryReminderService_1 = require("./jobSummaryReminderService");
 const poJobSummaryAuditService_1 = require("./poJobSummaryAuditService");
 const schedulerService_1 = require("./schedulerService");
+const jobs_1 = require("../routes/jobs");
 async function clearSyntheticCharlesEmailLogs() {
     (0, poJobSummaryAuditService_1.resetCharlesAwaitJobSummaryEmailCache)();
     await (0, db_1.execute)(`DELETE FROM logs
@@ -468,5 +469,20 @@ const SAMPLE_SO = {
         strict_1.default.equal((0, poJobSummaryAuditService_1.isImmediatePoConfirmation)({ date_approve: '2026-11-28 08:00:00' }, { triggerSource: 'po_webhook', nowMs }), false);
         strict_1.default.equal((0, poJobSummaryAuditService_1.isImmediatePoConfirmation)({ date_approve: '2026-11-28 10:05:00' }, { triggerSource: 'po_webhook', nowMs }), true);
         await clearSyntheticCharlesEmailLogs();
+    });
+    await t.test('12. extractOdooWebhookPoId extracts Odoo native _id from purchase.order webhook payloads', () => {
+        // Exact shape sent by Odoo ir.actions.server #1682 (no `id` in webhook_field_ids -> sends `_id` & `_model`)
+        strict_1.default.equal((0, jobs_1.extractOdooWebhookPoId)({
+            _action: 'Send Webhook Notification(#1682)',
+            _id: 1502,
+            _model: 'purchase.order',
+            origin: 'S03993',
+            state: 'purchase',
+            company_id: 1,
+        }, { type: 'po' }), 1502);
+        // Works with query type=po even if _model omitted
+        strict_1.default.equal((0, jobs_1.extractOdooWebhookPoId)({ _id: 1503 }, { type: 'po' }), 1503);
+        // Does not falsely treat account.move _id as a PO ID
+        strict_1.default.equal((0, jobs_1.extractOdooWebhookPoId)({ _id: 9999, _model: 'account.move' }, { type: 'po' }), null);
     });
 });
