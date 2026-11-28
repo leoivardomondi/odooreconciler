@@ -17,7 +17,10 @@ import {
 } from './jobSummaryReminderService';
 import { logEvent } from './logService';
 import { OdooClient, isOdooTrafficPaused } from './odooClient';
-import { auditLinkedPurchaseOrdersForSaleOrder } from './poJobSummaryAuditService';
+import {
+  auditLinkedPurchaseOrdersForSaleOrder,
+  maybeRunConfirmedPoAuditSweep,
+} from './poJobSummaryAuditService';
 import { processSaleOrderStock } from './stockProcessingService';
 
 export interface RecentJobSummaryAttachmentRow {
@@ -365,6 +368,10 @@ export async function runJobSummaryFastWatcherPass(): Promise<{
       filenameKeyword: settings.parser.filenameKeyword,
       confirmedFromDate: settings.scheduler.confirmedFromDate,
     }).catch(() => undefined);
+
+    // Also run the 5-minute confirmed-PO audit sweep (7-day lookback on boot) so confirmed POs
+    // are audited even if Odoo's PO webhook was missed or never fired.
+    void maybeRunConfirmedPoAuditSweep(client).catch(() => undefined);
 
     const recentAttachments = await fetchRecentJobSummaryAttachmentsFromOdoo(
       client,

@@ -280,6 +280,9 @@ async function runJobSummaryFastWatcherPass() {
             filenameKeyword: settings.parser.filenameKeyword,
             confirmedFromDate: settings.scheduler.confirmedFromDate,
         }).catch(() => undefined);
+        // Also run the 5-minute confirmed-PO audit sweep (7-day lookback on boot) so confirmed POs
+        // are audited even if Odoo's PO webhook was missed or never fired.
+        void (0, poJobSummaryAuditService_1.maybeRunConfirmedPoAuditSweep)(client).catch(() => undefined);
         const recentAttachments = await fetchRecentJobSummaryAttachmentsFromOdoo(client, settings.parser.filenameKeyword, WATCHER_LOOKBACK_HOURS, 80);
         if (!recentAttachments.length) {
             return { checkedAttachments: 0, unprocessedFound: 0, processedOrders: 0 };

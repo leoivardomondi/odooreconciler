@@ -5,9 +5,16 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 const node_test_1 = __importDefault(require("node:test"));
 const strict_1 = __importDefault(require("node:assert/strict"));
+const db_1 = require("../models/db");
 const jobSummaryReminderService_1 = require("./jobSummaryReminderService");
 const poJobSummaryAuditService_1 = require("./poJobSummaryAuditService");
 const schedulerService_1 = require("./schedulerService");
+async function clearSyntheticCharlesEmailLogs() {
+    (0, poJobSummaryAuditService_1.resetCharlesAwaitJobSummaryEmailCache)();
+    await (0, db_1.execute)(`DELETE FROM logs
+     WHERE message = ?
+       AND (context_json LIKE '%"poId":801%' OR context_json LIKE '%"poId":802%' OR context_json LIKE '%"poId":1502%')`, [poJobSummaryAuditService_1.CHARLES_WAIT_EMAIL_LOG_MESSAGE]).catch(() => undefined);
+}
 function createStatefulMockOdooClient(options) {
     let nextActivityId = 1000;
     let nextMessageId = 5000;
@@ -150,54 +157,75 @@ const SAMPLE_SO = {
         strict_1.default.equal(messages[0].model, 'sale.order');
         strict_1.default.match(messages[0].body, /Job Summary Required/i);
     });
-    await t.test('2. PO audit creates 1 activity & only the top Job Summary Required note; Sales Scheduler does not duplicate either', async () => {
+    await t.test('2. PO confirmed without Job Summary emails Charles to wait and creates CHARLES IS WAITING FOR JOB SUMMARY for responsible salesperson', async () => {
         (0, jobSummaryReminderService_1.resetMissingJobSummaryDedupeCaches)();
+        await clearSyntheticCharlesEmailLogs();
+        const sentEmails = [];
+        const emailSender = async (payload) => {
+            sentEmails.push(payload);
+        };
         const { client, activities, messages } = createStatefulMockOdooClient({
             linkedPos: [
                 { id: 801, name: 'P01453', origin: 'S03950', state: 'purchase', company_id: [1, 'URBAN VIBE'], user_id: [3, 'Buyer'] },
             ],
         });
-        const poRes = await (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 801, {
-            sheetMaterials: [],
-            items: [],
-        });
+        const poRes = await (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 801, { sheetMaterials: [], items: [] }, { emailSender });
         strict_1.default.equal(poRes.actionTaken, 'no_job_summary_found');
+        // Charles emailed to wait for Job Summary
+        strict_1.default.equal(sentEmails.length, 1);
+        strict_1.default.equal(sentEmails[0].to, poJobSummaryAuditService_1.DEFAULT_CHARLES_EMAIL);
+        strict_1.default.match(sentEmails[0].subject, /P01453.*S03950/);
+        strict_1.default.match(sentEmails[0].text, /wait for the Job Summary/i);
+        // Activity created on sale.order (4100) assigned to responsible salesperson Candy Venesa (user_id 13)
         strict_1.default.equal(activities.length, 1);
-        strict_1.default.equal(activities[0].res_id, 801);
-        strict_1.default.ok(activities[0].summary.includes(poJobSummaryAuditService_1.PO_JOB_SUMMARY_MISSING_ACTIVITY_SUMMARY));
-        // Only ONE chatter note posted — on sale.order with the "Job Summary Required for PO P01453" format (never Job Summary Missing Alert)
+        strict_1.default.equal(activities[0].res_model, 'sale.order');
+        strict_1.default.equal(activities[0].res_id, 4100);
+        strict_1.default.equal(activities[0].user_id, 13);
+        strict_1.default.ok(activities[0].summary.includes(jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY));
+        // Only ONE chatter note posted — on sale.order with the "Job Summary Required for PO P01453" format
         strict_1.default.equal(messages.length, 1);
         strict_1.default.equal(messages[0].model, 'sale.order');
         strict_1.default.equal(messages[0].res_id, 4100);
         strict_1.default.match(messages[0].body, /Job Summary Required for PO P01453/);
         strict_1.default.ok(!messages.some((m) => m.body.includes('Job Summary Missing Alert')));
-        // Now simulate Sales Background Scheduler running for S03950 (even after clearing memory caches)
+        // Re-running PO audit for the same PO must NOT duplicate the email or activity
+        await (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 801, { sheetMaterials: [], items: [] }, { emailSender });
+        strict_1.default.equal(sentEmails.length, 1);
+        strict_1.default.equal(activities.length, 1);
+        // Sales Background Scheduler running afterwards sees CHARLES IS WAITING FOR JOB SUMMARY and does not duplicate
         (0, jobSummaryReminderService_1.resetMissingJobSummaryDedupeCaches)();
         const schedRes = await (0, jobSummaryReminderService_1.ensureMissingJobSummaryReminder)(client, SAMPLE_SO, 'job summary', []);
         strict_1.default.equal(schedRes.status, 'already_exists');
-        strict_1.default.equal(schedRes.sourceModel, 'purchase.order');
+        strict_1.default.equal(schedRes.sourceModel, 'sale.order');
         strict_1.default.equal(activities.length, 1);
         strict_1.default.equal(messages.length, 1);
     });
-    await t.test('3. Reverse order: Sales Scheduler runs first, then PO audit runs — still 1 activity and 1 note total', async () => {
+    await t.test('3. Reverse order: Sales Scheduler creates UPLOAD JOB SUMMARY first, then PO confirmation upgrades it to CHARLES IS WAITING FOR JOB SUMMARY and emails Charles', async () => {
         (0, jobSummaryReminderService_1.resetMissingJobSummaryDedupeCaches)();
-        const { client, activities, messages } = createStatefulMockOdooClient();
+        await clearSyntheticCharlesEmailLogs();
+        const sentEmails = [];
+        const { client, activities, messages, closedActivityIds } = createStatefulMockOdooClient();
         const schedRes = await (0, jobSummaryReminderService_1.ensureMissingJobSummaryReminder)(client, SAMPLE_SO, 'job summary', []);
         strict_1.default.equal(schedRes.status, 'created');
         strict_1.default.equal(activities.length, 1);
+        strict_1.default.ok(activities[0].summary.includes(jobSummaryReminderService_1.JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY));
         strict_1.default.equal(messages.length, 1);
-        // Simulate PO Audit running on a separate worker / later run (clear RAM cache)
+        // Now PO is confirmed without Job Summary -> MUST still create CHARLES IS WAITING FOR JOB SUMMARY for responsible salesperson (superseding generic UPLOAD JOB SUMMARY) and email Charles
         (0, jobSummaryReminderService_1.resetMissingJobSummaryDedupeCaches)();
-        const poRes = await (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 801, {
-            sheetMaterials: [],
-            items: [],
-        });
+        const poRes = await (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 801, { sheetMaterials: [], items: [] }, { emailSender: async (payload) => { sentEmails.push(payload); } });
         strict_1.default.equal(poRes.actionTaken, 'no_job_summary_found');
+        strict_1.default.equal(sentEmails.length, 1);
+        strict_1.default.equal(closedActivityIds.length, 1); // Generic UPLOAD JOB SUMMARY superseded cleanly
         strict_1.default.equal(activities.length, 1);
+        strict_1.default.equal(activities[0].res_model, 'sale.order');
+        strict_1.default.equal(activities[0].user_id, 13);
+        strict_1.default.ok(activities[0].summary.includes(jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY));
         strict_1.default.equal(messages.length, 1);
     });
-    await t.test('4. Multiple confirmed POs on same SO produce only 1 activity and 1 SO note total', async () => {
+    await t.test('4. Multiple confirmed POs on same SO produce strictly 1 CHARLES IS WAITING FOR JOB SUMMARY activity and 1 SO note total', async () => {
         (0, jobSummaryReminderService_1.resetMissingJobSummaryDedupeCaches)();
+        await clearSyntheticCharlesEmailLogs();
+        const sentEmails = [];
         const { client, activities, messages } = createStatefulMockOdooClient({
             linkedPos: [
                 { id: 801, name: 'P01453', origin: 'S03950', state: 'purchase', company_id: [1, 'URBAN VIBE'], user_id: [3, 'Buyer'] },
@@ -205,11 +233,17 @@ const SAMPLE_SO = {
             ],
         });
         await Promise.all([
-            (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 801, { sheetMaterials: [], items: [] }),
-            (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 802, { sheetMaterials: [], items: [] }),
+            (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 801, { sheetMaterials: [], items: [] }, {
+                emailSender: async (payload) => { sentEmails.push(payload); },
+            }),
+            (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 802, { sheetMaterials: [], items: [] }, {
+                emailSender: async (payload) => { sentEmails.push(payload); },
+            }),
         ]);
         strict_1.default.equal(activities.length, 1);
+        strict_1.default.ok(activities[0].summary.includes(jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY));
         strict_1.default.equal(messages.length, 1);
+        strict_1.default.equal(sentEmails.length, 2); // Charles emailed once for P01453 and once for P01454
     });
     await t.test('5. Legacy mirrored Job Summary Missing Alert on SO chatter prevents duplicate note', async () => {
         (0, jobSummaryReminderService_1.resetMissingJobSummaryDedupeCaches)();
@@ -359,5 +393,65 @@ const SAMPLE_SO = {
             status: 'skipped',
             category: 'already_reconciled',
         }), true);
+    });
+    await t.test('11. Background confirmed-PO audit sweep catches missed PO webhooks, skips VA/ POs, and avoids re-auditing unchanged POs', async () => {
+        (0, jobSummaryReminderService_1.resetMissingJobSummaryDedupeCaches)();
+        await clearSyntheticCharlesEmailLogs();
+        (0, poJobSummaryAuditService_1.resetConfirmedPoAuditSweepState)();
+        const sentEmails = [];
+        const { client, activities } = createStatefulMockOdooClient({
+            linkedPos: [
+                { id: 1502, name: 'P01502', origin: 'S03993', state: 'purchase', company_id: [1, 'URBAN VIBE'], user_id: [3, 'Buyer'] },
+            ],
+        });
+        const sweptPos = [
+            { id: 1502, name: 'P01502', origin: 'S03993', state: 'purchase', company_id: [1, 'URBAN VIBE'], user_id: [3, 'Buyer'], write_date: '2026-11-28 10:00:00' },
+            { id: 1599, name: 'VA/0012', origin: 'S03993', state: 'purchase', company_id: [3, 'URBAN VIBE 2'], user_id: [3, 'Buyer'], write_date: '2026-11-28 10:05:00' },
+            { id: 1600, name: 'P01600', origin: 'Manual Restock', state: 'purchase', company_id: [1, 'URBAN VIBE'], user_id: [3, 'Buyer'], write_date: '2026-11-28 10:10:00' },
+        ];
+        const origSearchRead = client.searchReadRecords;
+        client.getTargetCompanyIdValue = async () => 1;
+        client.searchReadRecords = async (model, opts = {}) => {
+            if (model === 'purchase.order') {
+                return sweptPos;
+            }
+            if (model === 'sale.order') {
+                return [{ id: 4179, name: 'S03993', user_id: [2, 'Sharon Araka'], partner_id: [88, 'Client S03993'] }];
+            }
+            return origSearchRead(model, opts);
+        };
+        const pass1 = await (0, poJobSummaryAuditService_1.runConfirmedPoAuditSweep)(client, {
+            lookbackHours: 48,
+            emailSender: async (payload) => { sentEmails.push(payload); },
+        });
+        strict_1.default.equal(pass1.ran, true);
+        strict_1.default.equal(pass1.scannedPos, 3);
+        strict_1.default.equal(pass1.eligiblePos, 1); // Only P01502 (VA/0012 and Manual Restock excluded)
+        strict_1.default.equal(pass1.auditedPos, 1);
+        strict_1.default.equal(pass1.noJobSummaryCount, 1);
+        strict_1.default.deepEqual(pass1.auditedPoNames, ['P01502']);
+        strict_1.default.equal(sentEmails.length, 1);
+        strict_1.default.equal(activities.length, 1);
+        strict_1.default.equal(activities[0].res_model, 'sale.order');
+        strict_1.default.equal(activities[0].res_id, 4179);
+        strict_1.default.equal(activities[0].user_id, 2); // Sharon Araka
+        strict_1.default.ok(activities[0].summary.includes(jobSummaryReminderService_1.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY));
+        // Second sweep with identical write_date -> 0 re-audits
+        const pass2 = await (0, poJobSummaryAuditService_1.runConfirmedPoAuditSweep)(client, {
+            lookbackHours: 48,
+            emailSender: async (payload) => { sentEmails.push(payload); },
+        });
+        strict_1.default.equal(pass2.auditedPos, 0);
+        strict_1.default.equal(sentEmails.length, 1);
+        // Updating PO write_date triggers re-audit without duplicating activity or Charles email
+        sweptPos[0].write_date = '2026-11-28 11:00:00';
+        const pass3 = await (0, poJobSummaryAuditService_1.runConfirmedPoAuditSweep)(client, {
+            lookbackHours: 48,
+            emailSender: async (payload) => { sentEmails.push(payload); },
+        });
+        strict_1.default.equal(pass3.auditedPos, 1);
+        strict_1.default.equal(activities.length, 1);
+        strict_1.default.equal(sentEmails.length, 1);
+        await clearSyntheticCharlesEmailLogs();
     });
 });

@@ -13,6 +13,7 @@ import {
 } from './odooActivityService';
 
 export const JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY = 'UPLOAD JOB SUMMARY';
+export const CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY = 'CHARLES IS WAITING FOR JOB SUMMARY';
 export const MISSING_JOB_SUMMARY_GRACE_MINUTES = 90;
 export const MISSING_JOB_SUMMARY_DAILY_SWEEP_MINUTE = 16 * 60 + 40;
 export const MISSING_JOB_SUMMARY_SWEEP_LOOKBACK_DAYS = 7;
@@ -20,6 +21,7 @@ export const DAILY_MISSING_JS_SWEEP_LOG_MESSAGE = 'Daily missing Job Summary rem
 
 export const MISSING_JOB_SUMMARY_ACTIVITY_PATTERNS = [
   'upload job summary',
+  'charles is waiting for job summary',
   'await job summary',
   'job summary required',
   'job summary missing',

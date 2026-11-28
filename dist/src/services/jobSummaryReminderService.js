@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.MISSING_JOB_SUMMARY_ACTIVITY_PATTERNS = exports.DAILY_MISSING_JS_SWEEP_LOG_MESSAGE = exports.MISSING_JOB_SUMMARY_SWEEP_LOOKBACK_DAYS = exports.MISSING_JOB_SUMMARY_DAILY_SWEEP_MINUTE = exports.MISSING_JOB_SUMMARY_GRACE_MINUTES = exports.JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY = void 0;
+exports.MISSING_JOB_SUMMARY_ACTIVITY_PATTERNS = exports.DAILY_MISSING_JS_SWEEP_LOG_MESSAGE = exports.MISSING_JOB_SUMMARY_SWEEP_LOOKBACK_DAYS = exports.MISSING_JOB_SUMMARY_DAILY_SWEEP_MINUTE = exports.MISSING_JOB_SUMMARY_GRACE_MINUTES = exports.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY = exports.JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY = void 0;
 exports.resetMissingJobSummaryDedupeCaches = resetMissingJobSummaryDedupeCaches;
 exports.resetDailyMissingJobSummarySweepState = resetDailyMissingJobSummarySweepState;
 exports.parseOdooUtcDateMs = parseOdooUtcDateMs;
@@ -24,12 +24,14 @@ const logService_1 = require("./logService");
 const odooClient_1 = require("./odooClient");
 const odooActivityService_1 = require("./odooActivityService");
 exports.JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY = 'UPLOAD JOB SUMMARY';
+exports.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY = 'CHARLES IS WAITING FOR JOB SUMMARY';
 exports.MISSING_JOB_SUMMARY_GRACE_MINUTES = 90;
 exports.MISSING_JOB_SUMMARY_DAILY_SWEEP_MINUTE = 16 * 60 + 40;
 exports.MISSING_JOB_SUMMARY_SWEEP_LOOKBACK_DAYS = 7;
 exports.DAILY_MISSING_JS_SWEEP_LOG_MESSAGE = 'Daily missing Job Summary reminder sweep completed';
 exports.MISSING_JOB_SUMMARY_ACTIVITY_PATTERNS = [
     'upload job summary',
+    'charles is waiting for job summary',
     'await job summary',
     'job summary required',
     'job summary missing',
