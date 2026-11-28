@@ -1,7 +1,12 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.MISSING_JOB_SUMMARY_ACTIVITY_PATTERNS = exports.JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY = void 0;
+exports.MISSING_JOB_SUMMARY_ACTIVITY_PATTERNS = exports.DAILY_MISSING_JS_SWEEP_LOG_MESSAGE = exports.MISSING_JOB_SUMMARY_SWEEP_LOOKBACK_DAYS = exports.MISSING_JOB_SUMMARY_DAILY_SWEEP_MINUTE = exports.MISSING_JOB_SUMMARY_GRACE_MINUTES = exports.JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY = void 0;
 exports.resetMissingJobSummaryDedupeCaches = resetMissingJobSummaryDedupeCaches;
+exports.resetDailyMissingJobSummarySweepState = resetDailyMissingJobSummarySweepState;
+exports.parseOdooUtcDateMs = parseOdooUtcDateMs;
+exports.evaluateMissingJobSummaryReminderEligibility = evaluateMissingJobSummaryReminderEligibility;
+exports.getLocalReminderClock = getLocalReminderClock;
+exports.shouldRunDailyMissingJobSummarySweep = shouldRunDailyMissingJobSummarySweep;
 exports.withSaleOrderMissingJsLock = withSaleOrderMissingJsLock;
 exports.isMissingJobSummaryActivitySummary = isMissingJobSummaryActivitySummary;
 exports.findAnyOpenMissingJobSummaryActivity = findAnyOpenMissingJobSummaryActivity;
@@ -10,9 +15,19 @@ exports.hasExistingMissingJobSummaryChatterNote = hasExistingMissingJobSummaryCh
 exports.postSingleMissingJobSummarySaleOrderNote = postSingleMissingJobSummarySaleOrderNote;
 exports.closeOpenJobSummaryReminderActivities = closeOpenJobSummaryReminderActivities;
 exports.ensureMissingJobSummaryReminder = ensureMissingJobSummaryReminder;
+exports.runDailyMissingJobSummaryReminderSweep = runDailyMissingJobSummaryReminderSweep;
+exports.maybeRunDailyMissingJobSummaryReminderSweep = maybeRunDailyMissingJobSummaryReminderSweep;
+const db_1 = require("../models/db");
+const env_1 = require("../utils/env");
 const helpers_1 = require("../utils/helpers");
+const logService_1 = require("./logService");
+const odooClient_1 = require("./odooClient");
 const odooActivityService_1 = require("./odooActivityService");
 exports.JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY = 'UPLOAD JOB SUMMARY';
+exports.MISSING_JOB_SUMMARY_GRACE_MINUTES = 90;
+exports.MISSING_JOB_SUMMARY_DAILY_SWEEP_MINUTE = 16 * 60 + 40;
+exports.MISSING_JOB_SUMMARY_SWEEP_LOOKBACK_DAYS = 7;
+exports.DAILY_MISSING_JS_SWEEP_LOG_MESSAGE = 'Daily missing Job Summary reminder sweep completed';
 exports.MISSING_JOB_SUMMARY_ACTIVITY_PATTERNS = [
     'upload job summary',
     'await job summary',
@@ -31,6 +46,131 @@ function resetMissingJobSummaryDedupeCaches() {
     inFlightMissingJsLocks.clear();
     recentMissingJsSoNoteCache.clear();
     recentMissingJsActivityCache.clear();
+}
+let lastDailyMissingJsSweepDate = null;
+let lastDailySweepDbChecked = false;
+let dailyMissingJsSweepInFlight = null;
+function resetDailyMissingJobSummarySweepState() {
+    lastDailyMissingJsSweepDate = null;
+    lastDailySweepDbChecked = false;
+    dailyMissingJsSweepInFlight = null;
+}
+function parseOdooUtcDateMs(value) {
+    if (!value) {
+        return 0;
+    }
+    const trimmed = String(value).trim();
+    if (!trimmed) {
+        return 0;
+    }
+    if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(trimmed)) {
+        const parsedUtc = Date.parse(`${trimmed.replace(' ', 'T')}Z`);
+        if (Number.isFinite(parsedUtc)) {
+            return parsedUtc;
+        }
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? parsed : 0;
+}
+/**
+ * Evaluates whether a confirmed Sales Order without a Job Summary PDF has passed the
+ * confirmation grace period (default 90 minutes = 1.5h) and should receive an
+ * "UPLOAD JOB SUMMARY" reminder activity on the current scheduler pass.
+ */
+function evaluateMissingJobSummaryReminderEligibility(order, options = {}) {
+    const graceMinutes = Math.max(0, Number.isFinite(Number(options.graceMinutes))
+        ? Number(options.graceMinutes)
+        : exports.MISSING_JOB_SUMMARY_GRACE_MINUTES);
+    const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+    const confirmedMs = parseOdooUtcDateMs(order.date_order);
+    const orderAgeMinutes = confirmedMs > 0 ? Math.max(0, Math.floor((nowMs - confirmedMs) / 60000)) : null;
+    if (options.forceImmediate) {
+        return {
+            eligible: true,
+            orderAgeMinutes,
+            graceMinutes,
+            remainingMinutes: 0,
+            eligibleAfterIso: null,
+            forcedImmediate: true,
+        };
+    }
+    if (confirmedMs <= 0 || graceMinutes === 0) {
+        return {
+            eligible: true,
+            orderAgeMinutes,
+            graceMinutes,
+            remainingMinutes: 0,
+            eligibleAfterIso: null,
+            forcedImmediate: false,
+        };
+    }
+    const graceMs = graceMinutes * 60 * 1000;
+    const elapsedMs = nowMs - confirmedMs;
+    if (elapsedMs >= graceMs) {
+        return {
+            eligible: true,
+            orderAgeMinutes,
+            graceMinutes,
+            remainingMinutes: 0,
+            eligibleAfterIso: null,
+            forcedImmediate: false,
+        };
+    }
+    const remainingMinutes = Math.max(1, Math.ceil((graceMs - elapsedMs) / 60000));
+    return {
+        eligible: false,
+        orderAgeMinutes,
+        graceMinutes,
+        remainingMinutes,
+        eligibleAfterIso: new Date(confirmedMs + graceMs).toISOString(),
+        forcedImmediate: false,
+    };
+}
+function getLocalReminderClock(now = new Date(), timeZone = env_1.env.APP_TIMEZONE || 'Africa/Nairobi') {
+    const formatter = new Intl.DateTimeFormat('en-GB', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+        hourCycle: 'h23',
+    });
+    const parts = formatter.formatToParts(now);
+    const value = (type) => parts.find((part) => part.type === type)?.value || '00';
+    const hour = Number(value('hour'));
+    const minute = Number(value('minute'));
+    const safeHour = Number.isFinite(hour) ? hour : 0;
+    const safeMinute = Number.isFinite(minute) ? minute : 0;
+    const localDate = `${value('year')}-${value('month')}-${value('day')}`;
+    return {
+        timeZone,
+        localDate,
+        hour: safeHour,
+        minute: safeMinute,
+        localMinute: safeHour * 60 + safeMinute,
+        label: `${localDate} ${value('hour')}:${value('minute')}:${value('second')}`,
+    };
+}
+/**
+ * Pure check for whether the once-per-day catch-up sweep should run.
+ * Unlike a narrow 10-minute window (e.g. 16:40-16:50), this triggers on the FIRST pass
+ * at or after `targetMinute` (default 16:40 EAT) each local calendar day, so cooldowns
+ * or scheduler lock contention can never cause a day's sweep to be missed.
+ */
+function shouldRunDailyMissingJobSummarySweep(params) {
+    const targetMinute = Number.isFinite(Number(params.targetMinute))
+        ? Number(params.targetMinute)
+        : exports.MISSING_JOB_SUMMARY_DAILY_SWEEP_MINUTE;
+    if (!params.localDate) {
+        return false;
+    }
+    if (params.lastSweepDate === params.localDate) {
+        return false;
+    }
+    return params.localMinute >= targetMinute;
 }
 async function withSaleOrderMissingJsLock(saleOrderId, fn) {
     const previous = inFlightMissingJsLocks.get(saleOrderId) || Promise.resolve();
@@ -336,4 +476,215 @@ async function ensureMissingJobSummaryReminder(client, order, filenameKeyword, p
             edgeBandingLineCount: edgeBandingLines.length,
         };
     });
+}
+async function getLastLoggedDailySweepDate() {
+    try {
+        const row = await (0, db_1.queryOne)(`SELECT context_json FROM logs WHERE message = ? ORDER BY created_at DESC LIMIT 1`, [exports.DAILY_MISSING_JS_SWEEP_LOG_MESSAGE]);
+        if (!row?.context_json) {
+            return null;
+        }
+        const parsed = (0, helpers_1.safeJsonParse)(row.context_json, {});
+        const localDate = typeof parsed.localDate === 'string' ? parsed.localDate.trim() : '';
+        return /^\d{4}-\d{2}-\d{2}$/.test(localDate) ? localDate : null;
+    }
+    catch {
+        return null;
+    }
+}
+/**
+ * Full catch-up sweep across ALL confirmed target-company Sales Orders from the last 7 days
+ * (not limited by the normal scheduler batchSize). Uses bulk `ir.attachment` lookups so it is
+ * lightweight on Odoo and creates "UPLOAD JOB SUMMARY" reminders for every eligible order
+ * that still lacks a Job Summary PDF past the confirmation grace window.
+ */
+async function runDailyMissingJobSummaryReminderSweep(client, options) {
+    const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+    const clock = getLocalReminderClock(new Date(nowMs));
+    const localDate = options.localDate || clock.localDate;
+    const lookbackDays = Math.max(1, Number.isFinite(Number(options.lookbackDays))
+        ? Number(options.lookbackDays)
+        : exports.MISSING_JOB_SUMMARY_SWEEP_LOOKBACK_DAYS);
+    const graceMinutes = Number.isFinite(Number(options.graceMinutes))
+        ? Number(options.graceMinutes)
+        : exports.MISSING_JOB_SUMMARY_GRACE_MINUTES;
+    const maxOrders = Math.max(20, Number(options.maxOrders) || 200);
+    const lookbackMs = nowMs - lookbackDays * 24 * 60 * 60 * 1000;
+    const configuredMs = parseOdooUtcDateMs(options.confirmedFromDate || '');
+    const effectiveSinceMs = configuredMs > 0 ? Math.max(configuredMs, lookbackMs) : lookbackMs;
+    const effectiveSinceDate = (0, helpers_1.formatOdooDateTime)(new Date(effectiveSinceMs));
+    const orders = await client.getConfirmedSalesOrdersSince(effectiveSinceDate, maxOrders, 45000);
+    const eligibleOrders = orders.filter((order) => evaluateMissingJobSummaryReminderEligibility(order, {
+        nowMs,
+        graceMinutes,
+    }).eligible);
+    const keyword = String(options.filenameKeyword || '').trim();
+    const ordersWithJobSummary = new Set();
+    // Bulk-fetch attachments for eligible SOs in chunks of 100 to avoid per-order RPC overhead
+    for (let i = 0; i < eligibleOrders.length; i += 100) {
+        const chunkIds = eligibleOrders.slice(i, i + 100).map((o) => o.id);
+        if (!chunkIds.length)
+            continue;
+        const domain = [
+            ['res_model', '=', 'sale.order'],
+            ['res_id', 'in', chunkIds],
+        ];
+        if (keyword) {
+            domain.push(['name', 'ilike', keyword]);
+        }
+        const attachments = await client.searchReadRecords('ir.attachment', {
+            domain,
+            fields: ['id', 'res_id', 'name', 'mimetype', 'create_date'],
+            limit: Math.max(200, chunkIds.length * 5),
+        });
+        for (const att of attachments) {
+            const resId = Number(att.res_id);
+            if (!Number.isSafeInteger(resId) || resId <= 0)
+                continue;
+            const asInfo = {
+                id: Number(att.id),
+                name: String(att.name || ''),
+                mimetype: att.mimetype ? String(att.mimetype) : undefined,
+                create_date: att.create_date ? String(att.create_date) : undefined,
+            };
+            if ((0, helpers_1.isJobSummaryAttachment)(asInfo, options.filenameKeyword)) {
+                ordersWithJobSummary.add(resId);
+            }
+        }
+    }
+    const missingJsOrders = eligibleOrders.filter((order) => !ordersWithJobSummary.has(order.id));
+    let createdCount = 0;
+    let alreadyExistsCount = 0;
+    let belowThresholdCount = 0;
+    let failedCount = 0;
+    const createdOrderNames = [];
+    for (const order of missingJsOrders) {
+        try {
+            const outcome = await ensureMissingJobSummaryReminder(client, order, options.filenameKeyword, []);
+            if (outcome.status === 'created') {
+                createdCount += 1;
+                createdOrderNames.push(order.name);
+            }
+            else if (outcome.status === 'already_exists') {
+                alreadyExistsCount += 1;
+            }
+            else if (outcome.status === 'below_threshold') {
+                belowThresholdCount += 1;
+            }
+        }
+        catch (err) {
+            failedCount += 1;
+            if (!options.skipLog) {
+                await (0, logService_1.logEvent)('warn', 'Daily missing Job Summary sweep failed for Sales Order', {
+                    orderId: order.id,
+                    orderName: order.name,
+                    localDate,
+                    error: err instanceof Error ? err.message : String(err),
+                }).catch(() => undefined);
+            }
+        }
+    }
+    lastDailyMissingJsSweepDate = localDate;
+    lastDailySweepDbChecked = true;
+    const result = {
+        ran: true,
+        localDate,
+        lookbackDays,
+        scannedOrders: orders.length,
+        eligibleAgeOrders: eligibleOrders.length,
+        missingJobSummaryOrders: missingJsOrders.length,
+        createdCount,
+        alreadyExistsCount,
+        belowThresholdCount,
+        failedCount,
+        createdOrderNames,
+    };
+    if (!options.skipLog) {
+        await (0, logService_1.logEvent)('info', exports.DAILY_MISSING_JS_SWEEP_LOG_MESSAGE, {
+            ...result,
+            effectiveSinceDate,
+        }).catch(() => undefined);
+    }
+    return result;
+}
+/**
+ * Runs the 7-day missing Job Summary catch-up sweep at most once per local calendar day,
+ * on the first tick at or after 16:40 EAT. Safe to call from both the fast watcher and
+ * the Sales Order Scheduler without lock contention or duplicate execution.
+ */
+async function maybeRunDailyMissingJobSummaryReminderSweep(client, options) {
+    const now = options.now || new Date();
+    const clock = getLocalReminderClock(now);
+    if ((0, odooClient_1.isOdooTrafficPaused)()) {
+        return {
+            ran: false,
+            skippedReason: 'odoo_traffic_paused',
+            localDate: clock.localDate,
+            lookbackDays: exports.MISSING_JOB_SUMMARY_SWEEP_LOOKBACK_DAYS,
+            scannedOrders: 0,
+            eligibleAgeOrders: 0,
+            missingJobSummaryOrders: 0,
+            createdCount: 0,
+            alreadyExistsCount: 0,
+            belowThresholdCount: 0,
+            failedCount: 0,
+            createdOrderNames: [],
+        };
+    }
+    if (dailyMissingJsSweepInFlight) {
+        return dailyMissingJsSweepInFlight;
+    }
+    if (!shouldRunDailyMissingJobSummarySweep({
+        localDate: clock.localDate,
+        localMinute: clock.localMinute,
+        lastSweepDate: lastDailyMissingJsSweepDate,
+    })) {
+        return {
+            ran: false,
+            skippedReason: lastDailyMissingJsSweepDate === clock.localDate
+                ? 'already_ran_today'
+                : 'before_daily_sweep_time',
+            localDate: clock.localDate,
+            lookbackDays: exports.MISSING_JOB_SUMMARY_SWEEP_LOOKBACK_DAYS,
+            scannedOrders: 0,
+            eligibleAgeOrders: 0,
+            missingJobSummaryOrders: 0,
+            createdCount: 0,
+            alreadyExistsCount: 0,
+            belowThresholdCount: 0,
+            failedCount: 0,
+            createdOrderNames: [],
+        };
+    }
+    if (!lastDailySweepDbChecked) {
+        lastDailySweepDbChecked = true;
+        const persistedDate = await getLastLoggedDailySweepDate();
+        if (persistedDate) {
+            lastDailyMissingJsSweepDate = persistedDate;
+            if (persistedDate === clock.localDate) {
+                return {
+                    ran: false,
+                    skippedReason: 'already_ran_today_db',
+                    localDate: clock.localDate,
+                    lookbackDays: exports.MISSING_JOB_SUMMARY_SWEEP_LOOKBACK_DAYS,
+                    scannedOrders: 0,
+                    eligibleAgeOrders: 0,
+                    missingJobSummaryOrders: 0,
+                    createdCount: 0,
+                    alreadyExistsCount: 0,
+                    belowThresholdCount: 0,
+                    failedCount: 0,
+                    createdOrderNames: [],
+                };
+            }
+        }
+    }
+    dailyMissingJsSweepInFlight = runDailyMissingJobSummaryReminderSweep(client, {
+        filenameKeyword: options.filenameKeyword,
+        confirmedFromDate: options.confirmedFromDate,
+        nowMs: now.getTime(),
+        localDate: clock.localDate,
+    }).finally(() => {
+        dailyMissingJsSweepInFlight = null;
+    });
+    return dailyMissingJsSweepInFlight;
 }

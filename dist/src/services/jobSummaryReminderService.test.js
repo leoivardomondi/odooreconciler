@@ -7,6 +7,7 @@ const node_test_1 = __importDefault(require("node:test"));
 const strict_1 = __importDefault(require("node:assert/strict"));
 const jobSummaryReminderService_1 = require("./jobSummaryReminderService");
 const poJobSummaryAuditService_1 = require("./poJobSummaryAuditService");
+const schedulerService_1 = require("./schedulerService");
 function createStatefulMockOdooClient(options) {
     let nextActivityId = 1000;
     let nextMessageId = 5000;
@@ -237,5 +238,126 @@ const SAMPLE_SO = {
         strict_1.default.equal(closeRes.closedCount, 2);
         strict_1.default.deepEqual(closedActivityIds.sort(), [701, 702]);
         strict_1.default.equal(activities.length, 0);
+    });
+    await t.test('7. Confirmation grace window waits 90 minutes before creating reminder on automated passes', () => {
+        const confirmedUtc = '2026-11-28 10:00:00'; // 13:00 EAT
+        const at45Min = Date.parse('2026-11-28T10:45:00Z');
+        const at90Min = Date.parse('2026-11-28T11:30:00Z');
+        const tooEarly = (0, jobSummaryReminderService_1.evaluateMissingJobSummaryReminderEligibility)({ date_order: confirmedUtc }, { nowMs: at45Min });
+        strict_1.default.equal(tooEarly.eligible, false);
+        strict_1.default.equal(tooEarly.orderAgeMinutes, 45);
+        strict_1.default.equal(tooEarly.graceMinutes, jobSummaryReminderService_1.MISSING_JOB_SUMMARY_GRACE_MINUTES);
+        strict_1.default.equal(tooEarly.remainingMinutes, 45);
+        const eligibleNow = (0, jobSummaryReminderService_1.evaluateMissingJobSummaryReminderEligibility)({ date_order: confirmedUtc }, { nowMs: at90Min });
+        strict_1.default.equal(eligibleNow.eligible, true);
+        strict_1.default.equal(eligibleNow.orderAgeMinutes, 90);
+        strict_1.default.equal(eligibleNow.remainingMinutes, 0);
+        const manualOverride = (0, jobSummaryReminderService_1.evaluateMissingJobSummaryReminderEligibility)({ date_order: confirmedUtc }, { nowMs: at45Min, forceImmediate: true });
+        strict_1.default.equal(manualOverride.eligible, true);
+        strict_1.default.equal(manualOverride.forcedImmediate, true);
+    });
+    await t.test('8. Daily catch-up sweep runs once per day at or after 16:40 EAT even if 16:40-16:50 was missed', () => {
+        strict_1.default.equal((0, jobSummaryReminderService_1.shouldRunDailyMissingJobSummarySweep)({
+            localDate: '2026-11-28',
+            localMinute: 16 * 60 + 39,
+            lastSweepDate: null,
+        }), false);
+        strict_1.default.equal((0, jobSummaryReminderService_1.shouldRunDailyMissingJobSummarySweep)({
+            localDate: '2026-11-28',
+            localMinute: 16 * 60 + 40,
+            lastSweepDate: null,
+        }), true);
+        // Still triggers at 17:25 if 16:40-16:50 was missed due to lock contention
+        strict_1.default.equal((0, jobSummaryReminderService_1.shouldRunDailyMissingJobSummarySweep)({
+            localDate: '2026-11-28',
+            localMinute: 17 * 60 + 25,
+            lastSweepDate: '2026-11-27',
+        }), true);
+        // Does not re-run on the same calendar day
+        strict_1.default.equal((0, jobSummaryReminderService_1.shouldRunDailyMissingJobSummarySweep)({
+            localDate: '2026-11-28',
+            localMinute: 18 * 60 + 0,
+            lastSweepDate: '2026-11-28',
+        }), false);
+    });
+    await t.test('9. Daily 7-day sweep checks all confirmed orders without Job Summary PDF beyond grace window', async () => {
+        (0, jobSummaryReminderService_1.resetMissingJobSummaryDedupeCaches)();
+        (0, jobSummaryReminderService_1.resetDailyMissingJobSummarySweepState)();
+        const nowMs = Date.parse('2026-11-28T13:45:00Z'); // 16:45 EAT
+        const { client, activities } = createStatefulMockOdooClient({ linkedPos: [] });
+        const candidateOrders = [
+            // S03993: confirmed 3 days ago, NO Job Summary PDF -> MUST get activity
+            { id: 4179, name: 'S03993', state: 'sale', date_order: '2026-11-25 12:17:52', user_id: [2, 'Sharon Araka'] },
+            // S04020: confirmed 2 days ago, HAS Job Summary PDF -> skipped
+            { id: 4200, name: 'S04020', state: 'sale', date_order: '2026-11-26 09:00:00', user_id: [13, 'Candy Venesa'] },
+            // S04030: confirmed 30 min ago, NO Job Summary PDF -> still within 90m grace window
+            { id: 4210, name: 'S04030', state: 'sale', date_order: '2026-11-28 13:15:00', user_id: [13, 'Candy Venesa'] },
+        ];
+        const origSearchRead = client.searchReadRecords;
+        client.getConfirmedSalesOrdersSince = async () => candidateOrders;
+        client.searchReadRecords = async (model, opts = {}) => {
+            if (model === 'ir.attachment') {
+                return [
+                    {
+                        id: 9001,
+                        res_id: 4200,
+                        name: 'Job Summary - S04020.pdf',
+                        mimetype: 'application/pdf',
+                        create_date: '2026-11-26 10:00:00',
+                    },
+                ];
+            }
+            return origSearchRead(model, opts);
+        };
+        const sweep = await (0, jobSummaryReminderService_1.runDailyMissingJobSummaryReminderSweep)(client, {
+            filenameKeyword: 'Job Summary',
+            nowMs,
+            localDate: '2026-11-28',
+            skipLog: true,
+        });
+        strict_1.default.equal(sweep.ran, true);
+        strict_1.default.equal(sweep.scannedOrders, 3);
+        strict_1.default.equal(sweep.eligibleAgeOrders, 2);
+        strict_1.default.equal(sweep.missingJobSummaryOrders, 1);
+        strict_1.default.equal(sweep.createdCount, 1);
+        strict_1.default.deepEqual(sweep.createdOrderNames, ['S03993']);
+        strict_1.default.equal(activities.length, 1);
+        strict_1.default.equal(activities[0].res_id, 4179);
+    });
+    await t.test('10. isRoutineSalesOrderOutcome never deprioritizes pending or failed reminder checks', () => {
+        strict_1.default.equal((0, schedulerService_1.isRoutineSalesOrderOutcome)({
+            status: 'skipped',
+            category: 'missing_job_summary',
+            reminderOutcome: { status: 'outside_daily_window' },
+        }), false);
+        strict_1.default.equal((0, schedulerService_1.isRoutineSalesOrderOutcome)({
+            status: 'skipped',
+            category: 'missing_job_summary',
+            reminderOutcome: { status: 'too_recent_for_reminder' },
+        }), false);
+        strict_1.default.equal((0, schedulerService_1.isRoutineSalesOrderOutcome)({
+            status: 'skipped',
+            category: 'missing_job_summary',
+            reminderOutcome: { status: 'failed' },
+        }), false);
+        strict_1.default.equal((0, schedulerService_1.isRoutineSalesOrderOutcome)({
+            status: 'skipped',
+            category: 'missing_job_summary',
+            reminderOutcome: { status: 'created' },
+        }), true);
+        strict_1.default.equal((0, schedulerService_1.isRoutineSalesOrderOutcome)({
+            status: 'skipped',
+            category: 'missing_job_summary',
+            reminderOutcome: { status: 'already_exists' },
+        }), true);
+        strict_1.default.equal((0, schedulerService_1.isRoutineSalesOrderOutcome)({
+            status: 'skipped',
+            category: 'missing_job_summary',
+            reminderOutcome: { status: 'below_threshold' },
+        }), true);
+        strict_1.default.equal((0, schedulerService_1.isRoutineSalesOrderOutcome)({
+            status: 'skipped',
+            category: 'already_reconciled',
+        }), true);
     });
 });

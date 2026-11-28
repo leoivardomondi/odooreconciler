@@ -274,6 +274,12 @@ async function runJobSummaryFastWatcherPass() {
             return { checkedAttachments: 0, unprocessedFound: 0, processedOrders: 0 };
         }
         const client = new odooClient_1.OdooClient(settings.odoo);
+        // Run the once-per-day 7-day missing Job Summary catch-up sweep on the first tick at/after
+        // 16:40 EAT, completely independent of the Sales Order / PO Bill Scheduler global lock.
+        void (0, jobSummaryReminderService_1.maybeRunDailyMissingJobSummaryReminderSweep)(client, {
+            filenameKeyword: settings.parser.filenameKeyword,
+            confirmedFromDate: settings.scheduler.confirmedFromDate,
+        }).catch(() => undefined);
         const recentAttachments = await fetchRecentJobSummaryAttachmentsFromOdoo(client, settings.parser.filenameKeyword, WATCHER_LOOKBACK_HOURS, 80);
         if (!recentAttachments.length) {
             return { checkedAttachments: 0, unprocessedFound: 0, processedOrders: 0 };
