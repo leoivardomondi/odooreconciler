@@ -1148,15 +1148,16 @@ function extractJsonObjectText(value: string): string {
 }
 
 function isTextOnlyNvidiaModel(model: string): boolean {
-  return /^openai\/gpt-oss-/i.test(model.trim());
+  const m = model.trim().toLowerCase();
+  return /^openai\/gpt-oss-/i.test(m) || m === 'nvidia/nemotron-3.5-lightning-30b-a3b' || m === 'nvidia/nemotron-3-ultra-550b-a55b';
 }
 
 function defaultModelForProvider(provider: AiExtractionConfig['provider']): string {
   switch (provider) {
-    case 'nvidia': return 'openai/gpt-oss-20b';
-    case 'gemini': return 'gemini-3.8-flash';
+    case 'nvidia': return 'nvidia/nemotron-3.5-lightning-30b-a3b';
+    case 'gemini': return 'gemini-4-hydrogen';
     case 'anthropic': return 'claude-3-7-sonnet-latest';
-    case 'openrouter': return 'deepseek/deepseek-r1';
+    case 'openrouter': return 'google/gemma-4-31b-it:free';
     case 'openai':
     default: return 'gpt-4o';
   }
@@ -1239,8 +1240,21 @@ async function callGeminiCategoryApi(input: {
   if (process.env.DISABLE_GEMINI === 'true') {
     throw new Error('Google Gemini API is currently disabled (DISABLE_GEMINI=true).');
   }
-  const primaryModel = input.model.trim().replace(/^models\//i, '') || 'gemini-3.8-flash';
-  const modelsToTry = [...new Set([primaryModel, 'gemini-2.5-flash', 'gemini-2.0-flash'])];
+  const rawModel = input.model.trim().replace(/^models\//i, '') || 'gemini-4-hydrogen';
+  const legacyGeminiMap: Record<string, string> = {
+    'gemini-2.5-flash': 'gemini-4-hydrogen',
+    'gemini-2.5-pro': 'gemini-4-hydrogen',
+    'gemini-2.5-flash-lite': 'gemini-3.5-flash-lite',
+    'gemini-2.0-flash': 'gemini-4-hydrogen',
+    'gemini-2.0-flash-lite': 'gemini-3.5-flash-lite',
+    'gemini-1.5-flash': 'gemini-4-hydrogen',
+    'gemini-1.5-pro': 'gemini-4-hydrogen',
+    'gemini-3.8-flash-lite': 'gemini-3.5-flash-lite',
+  };
+  const primaryModel = legacyGeminiMap[rawModel.toLowerCase()] || rawModel;
+  const modelsToTry = [
+    ...new Set([primaryModel, 'gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash']),
+  ];
   const baseUrl = input.baseUrl.replace(/\/+$/, '') || GEMINI_BASE_URL;
 
   let response: Response | null = null;
@@ -1275,7 +1289,7 @@ async function callGeminiCategoryApi(input: {
 
     responseJson = await response.json().catch(() => null);
     if (response.ok) break;
-    if (response.status === 404 && modelsToTry.length > 1) continue;
+    if ((response.status === 404 || response.status === 429) && modelsToTry.length > 1) continue;
     break;
   }
 

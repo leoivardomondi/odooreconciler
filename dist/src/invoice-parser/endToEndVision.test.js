@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const strict_1 = __importDefault(require("node:assert/strict"));
 const node_test_1 = __importDefault(require("node:test"));
 const index_1 = require("./index");
+const aiInvoiceExtractor_1 = require("./aiInvoiceExtractor");
 (0, node_test_1.default)('isVisionConfigured returns true for OpenAI vision models with API key', () => {
     const gpt4oConfig = {
         enabled: true,
@@ -47,11 +48,11 @@ const index_1 = require("./index");
     };
     strict_1.default.equal((0, index_1.isVisionConfigured)(o3MiniConfig), false);
 });
-(0, node_test_1.default)('isVisionConfigured returns true for NVIDIA vision models', () => {
-    const gemmaConfig = {
+(0, node_test_1.default)('isVisionConfigured returns true for active NVIDIA vision models', () => {
+    const baseNvidiaConfig = {
         enabled: true,
         provider: 'nvidia',
-        model: 'google/gemma-4-31b-it',
+        model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
         baseUrl: '',
         confidenceThreshold: 0.75,
         maxImages: 4,
@@ -63,7 +64,26 @@ const index_1 = require("./index");
             openrouter: '',
         },
     };
-    strict_1.default.equal((0, index_1.isVisionConfigured)(gemmaConfig), true);
+    strict_1.default.equal((0, index_1.isVisionConfigured)(baseNvidiaConfig), true);
+    strict_1.default.equal((0, index_1.isVisionConfigured)({ ...baseNvidiaConfig, model: 'google/gemma-3-12b-it' }), true);
+    strict_1.default.equal((0, index_1.isVisionConfigured)({ ...baseNvidiaConfig, model: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning' }), true);
+    strict_1.default.equal((0, index_1.isVisionConfigured)({ ...baseNvidiaConfig, model: 'minimaxai/minimax-m3.1-flash' }), true);
+});
+(0, node_test_1.default)('deprecated Gemini and NVIDIA model IDs normalize to active models and rotate cleanly', () => {
+    strict_1.default.equal((0, aiInvoiceExtractor_1.normalizeGeminiApiModelId)('gemini-2.5-flash'), 'gemini-4-hydrogen');
+    strict_1.default.equal((0, aiInvoiceExtractor_1.normalizeGeminiApiModelId)('gemini-2.0-flash'), 'gemini-4-hydrogen');
+    strict_1.default.equal((0, aiInvoiceExtractor_1.normalizeGeminiApiModelId)('gemini-1.5-flash'), 'gemini-4-hydrogen');
+    strict_1.default.equal((0, aiInvoiceExtractor_1.normalizeGeminiApiModelId)('gemini-2.5-flash-lite'), 'gemini-3.5-flash-lite');
+    strict_1.default.equal((0, aiInvoiceExtractor_1.normalizeGeminiApiModelId)('gemini-4-hydrogen'), 'gemini-4-hydrogen');
+    strict_1.default.equal((0, aiInvoiceExtractor_1.normalizeNvidiaApiModelId)('google/gemma-4-31b-it'), 'google/gemma-3-12b-it');
+    strict_1.default.equal((0, aiInvoiceExtractor_1.normalizeNvidiaApiModelId)('z-ai/glm-5.2'), 'z-ai/glm-5.3-flash');
+    strict_1.default.equal((0, aiInvoiceExtractor_1.normalizeNvidiaApiModelId)('nvidia/llama-3.1-nemotron-nano-vl-8b-v1'), 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+    strict_1.default.equal((0, aiInvoiceExtractor_1.normalizeNvidiaApiModelId)('nvidia/nemotron-3.5-super-vl-120b-a12b'), 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+    const tryOrder = (0, aiInvoiceExtractor_1.buildGeminiModelTryOrder)('gemini-3.8-flash');
+    strict_1.default.equal(tryOrder[0], 'gemini-3.8-flash');
+    strict_1.default.ok(tryOrder.includes('gemini-4-hydrogen'));
+    strict_1.default.ok(tryOrder.includes('gemini-3.5-flash-lite'));
+    strict_1.default.ok(!tryOrder.some((m) => /^gemini-(1\.5|2\.0|2\.5)-/.test(m)));
 });
 (0, node_test_1.default)('isVisionConfigured returns true for Claude and Gemini vision models with keys', () => {
     const claudeConfig = {

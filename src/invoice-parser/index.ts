@@ -149,10 +149,15 @@ export function isVisionConfigured(config?: ParseSupplierInvoiceInput['aiConfig'
     }
     case 'nvidia': {
       const isVision =
-        model === 'google/gemma-4-31b-it' ||
+        model === 'nvidia/nemotron-3.5-super-vl-120b-a12b' ||
+        model === 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning' ||
         model === 'minimaxai/minimax-m3.1-flash' ||
-        model === 'nvidia/llama-3.1-nemotron-nano-vl-8b-v1' ||
-        model.startsWith('meta/llama-3.2-');
+        model.startsWith('google/gemma-3-') ||
+        model === 'google/gemma-4-31b-it' ||
+        model === 'z-ai/glm-5.3-flash' ||
+        model === 'mistralai/mistral-large-4-1t-a52b' ||
+        model === 'moonshotai/kimi-k3.1-pro' ||
+        /(vision|vl|omni)/i.test(model);
       if (!isVision) return false;
       return Boolean(
         config.apiKeys?.nvidia ||
@@ -167,7 +172,7 @@ export function isVisionConfigured(config?: ParseSupplierInvoiceInput['aiConfig'
       return Boolean(config.apiKeys?.anthropic || process.env.ANTHROPIC_API_KEY);
     }
     case 'openrouter': {
-      const isVision = /(vision|vl|gpt-4o|claude-3|gemini)/i.test(model);
+      const isVision = /(vision|vl|gpt-4o|claude-3|gemini|gemma-4|gemma-3|openrouter\/free)/i.test(model);
       if (!isVision) return false;
       return Boolean(config.apiKeys?.openrouter || process.env.OPENROUTER_API_KEY);
     }

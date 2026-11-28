@@ -38,6 +38,9 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.shouldUseAiInvoiceExtraction = shouldUseAiInvoiceExtraction;
 exports.shouldUseConfiguredAiInvoiceExtraction = shouldUseConfiguredAiInvoiceExtraction;
+exports.normalizeNvidiaApiModelId = normalizeNvidiaApiModelId;
+exports.normalizeGeminiApiModelId = normalizeGeminiApiModelId;
+exports.buildGeminiModelTryOrder = buildGeminiModelTryOrder;
 exports.extractInvoiceWithAi = extractInvoiceWithAi;
 exports.mergeAiInvoiceExtraction = mergeAiInvoiceExtraction;
 const promises_1 = __importDefault(require("fs/promises"));
@@ -551,16 +554,47 @@ async function readImagesForAi(imagePaths) {
         }
     }));
 }
+const DEFAULT_NVIDIA_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+const DEFAULT_NVIDIA_VISION_FALLBACK_MODEL = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning';
+const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const DEPRECATED_NVIDIA_MODEL_MAP = {
+    'google/gemma-4-31b-it': 'google/gemma-3-12b-it',
+    'z-ai/glm-5.2': 'z-ai/glm-5.3-flash',
+    'nvidia/llama-3.1-nemotron-nano-vl-8b-v1': DEFAULT_NVIDIA_MODEL,
+    'meta/llama-3.2-90b-vision-instruct': DEFAULT_NVIDIA_MODEL,
+    'meta/llama-3.2-11b-vision-instruct': DEFAULT_NVIDIA_VISION_FALLBACK_MODEL,
+    'openai/gpt-oss-120b': 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    'openai/gpt-oss-20b': 'nvidia/nemotron-3.5-lightning-30b-a3b',
+};
+const DEPRECATED_GEMINI_MODEL_MAP = {
+    'gemini-2.5-flash': 'gemini-4-hydrogen',
+    'gemini-2.5-pro': 'gemini-4-hydrogen',
+    'gemini-2.5-flash-lite': 'gemini-3.5-flash-lite',
+    'gemini-2.0-flash': 'gemini-4-hydrogen',
+    'gemini-2.0-flash-lite': 'gemini-3.5-flash-lite',
+    'gemini-2.0-pro-exp-02-05': 'gemini-4-hydrogen',
+    'gemini-1.5-flash': 'gemini-4-hydrogen',
+    'gemini-1.5-pro': 'gemini-4-hydrogen',
+    'gemini-flash-latest': 'gemini-4-hydrogen',
+    'gemini-pro-latest': 'gemini-4-hydrogen',
+    'gemini-3.8-flash-lite': 'gemini-3.5-flash-lite',
+};
+function normalizeNvidiaApiModelId(rawModel) {
+    const trimmed = String(rawModel || '').trim();
+    if (!trimmed)
+        return DEFAULT_NVIDIA_MODEL;
+    return DEPRECATED_NVIDIA_MODEL_MAP[trimmed.toLowerCase()] || trimmed;
+}
 function defaultModelForProvider(provider) {
     switch (provider) {
         case 'nvidia':
-            return 'google/gemma-4-31b-it';
+            return DEFAULT_NVIDIA_MODEL;
         case 'gemini':
-            return 'gemini-3.8-flash';
+            return DEFAULT_GEMINI_MODEL;
         case 'anthropic':
             return 'claude-3-7-sonnet-latest';
         case 'openrouter':
-            return 'deepseek/deepseek-r1';
+            return 'google/gemma-4-31b-it:free';
         case 'openai':
         default:
             return 'gpt-4o';
@@ -618,14 +652,15 @@ function providerHasConfiguredCredential(config, provider, model) {
     return Boolean(resolveConfiguredApiKey(config, provider, model));
 }
 function isTextOnlyNvidiaModel(model) {
-    const m = model.trim();
-    return /^openai\/gpt-oss-/i.test(m) || /^z-ai\//i.test(m);
+    const m = normalizeNvidiaApiModelId(model).toLowerCase();
+    return /^openai\/gpt-oss-/i.test(m) || m === 'nvidia/nemotron-3.5-lightning-30b-a3b' || m === 'nvidia/nemotron-3-ultra-550b-a55b';
 }
 function usesConfiguredOcr(config) {
     return Boolean(config?.ocr?.enabled && config.ocr.provider !== 'disabled' && config.ocr.apiKey);
 }
 function nvidiaVisionFallbackModel(model) {
-    return isTextOnlyNvidiaModel(model) ? 'nvidia/llama-3.1-nemotron-nano-vl-8b-v1' : model;
+    const normalized = normalizeNvidiaApiModelId(model);
+    return isTextOnlyNvidiaModel(normalized) ? DEFAULT_NVIDIA_VISION_FALLBACK_MODEL : normalized;
 }
 function aiExtractionNeedsVisionFallback(extraction) {
     if (!extraction) {
@@ -646,7 +681,10 @@ async function callOpenAiCompatibleInvoiceAi(input) {
             ? configuredBaseUrl
             : `${configuredBaseUrl}/chat/completions`
         : defaultUrl;
-    const isGemmaVision = input.provider === 'nvidia' && input.model === 'google/gemma-4-31b-it';
+    const effectiveModel = input.provider === 'nvidia'
+        ? normalizeNvidiaApiModelId(input.model)
+        : input.model;
+    const isGemmaVision = input.provider === 'nvidia' && /^google\/gemma-/i.test(effectiveModel);
     const multimodalContent = [
         ...input.images.map((image) => ({
             type: 'image_url',
@@ -657,14 +695,14 @@ async function callOpenAiCompatibleInvoiceAi(input) {
         })),
         { type: 'text', text: input.prompt },
     ];
-    const isReasoningModel = /^(o1|o3)/i.test(input.model);
+    const isReasoningModel = /^(o1|o3)/i.test(effectiveModel);
     const body = {
-        model: input.model,
+        model: effectiveModel,
         stream: false,
         messages: [
             {
                 role: 'user',
-                content: input.provider === 'nvidia' && isTextOnlyNvidiaModel(input.model)
+                content: input.provider === 'nvidia' && isTextOnlyNvidiaModel(effectiveModel)
                     ? input.prompt
                     : multimodalContent,
             },
@@ -758,14 +796,17 @@ async function callOpenAiCompatibleInvoiceAi(input) {
     return input.provider === 'nvidia' ? stripNvidiaControlTokens(outputText) : outputText;
 }
 function normalizeGeminiApiModelId(rawModel) {
-    const trimmed = rawModel.trim().replace(/^models\//i, '');
-    return trimmed || 'gemini-3.8-flash';
+    const trimmed = String(rawModel || '').trim().replace(/^models\//i, '');
+    if (!trimmed)
+        return DEFAULT_GEMINI_MODEL;
+    return DEPRECATED_GEMINI_MODEL_MAP[trimmed.toLowerCase()] || trimmed;
 }
 function buildGeminiModelTryOrder(primaryModel) {
-    const fallbacks = primaryModel.endsWith('-lite')
-        ? ['gemini-3.8-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.0-flash-lite', 'gemini-2.5-flash']
-        : ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.0-flash'];
-    return [...new Set([primaryModel, ...fallbacks])];
+    const normalized = normalizeGeminiApiModelId(primaryModel);
+    const fallbacks = normalized.endsWith('-lite')
+        ? ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemma-4-31b-it']
+        : ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemma-4-31b-it'];
+    return [...new Set([normalized, ...fallbacks])];
 }
 async function callGeminiInvoiceAi(input) {
     if (process.env.DISABLE_GEMINI === 'true') {
@@ -819,6 +860,13 @@ async function callGeminiInvoiceAi(input) {
                 break;
             if (attempt <= 2 && [429, 500, 502, 503, 504].includes(response.status)) {
                 const detail = responseJson?.error?.message || '';
+                // If this model hit its daily free-tier RPD quota, do NOT waste retries on the same model —
+                // immediately rotate to the next active Gemini model in modelsToTry (which has its own RPD bucket).
+                const isDailyQuotaExhausted = response.status === 429 &&
+                    /per\s+day|daily|free_tier_requests|retry\s+in\s+\d+h/i.test(detail);
+                if (isDailyQuotaExhausted && modelsToTry.length > 1) {
+                    break;
+                }
                 const match = detail.match(/retry\s+in\s+([\d.]+)\s*s/i);
                 const seconds = match?.[1] ? parseFloat(match[1]) : NaN;
                 const backoffMs = !Number.isNaN(seconds) && seconds > 0
@@ -832,8 +880,8 @@ async function callGeminiInvoiceAi(input) {
         if (response?.ok) {
             break;
         }
-        // If the selected model ID is not found (404), try the next fallback model
-        if (response?.status === 404 && modelsToTry.length > 1) {
+        // Rotate to the next active Gemini model on 404 (not found/deprecated) or 429 (quota exhausted)
+        if ((response?.status === 404 || response?.status === 429) && modelsToTry.length > 1) {
             continue;
         }
         break;

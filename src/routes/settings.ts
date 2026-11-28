@@ -42,10 +42,21 @@ import {
 import { sendTestNvidiaExpirationReminder } from '../services/nvidiaApiKeyExpirationReminderService';
 
 const router = Router();
-const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_NVIDIA_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
 
 const NVIDIA_AI_MODELS = [
+  'nvidia/nemotron-3.5-super-vl-120b-a12b',
   'minimaxai/minimax-m3.1-flash',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+  'google/gemma-3-12b-it',
+  'google/gemma-3-4b-it',
+  'z-ai/glm-5.3-flash',
+  'nvidia/nemotron-3.5-lightning-30b-a3b',
+  'mistralai/mistral-large-4-1t-a52b',
+  'moonshotai/kimi-k3.1-pro',
+];
+const LEGACY_NVIDIA_MODELS = [
   'google/gemma-4-31b-it',
   'z-ai/glm-5.2',
   'openai/gpt-oss-20b',
@@ -55,11 +66,24 @@ const NVIDIA_AI_MODELS = [
   'meta/llama-3.2-11b-vision-instruct',
 ];
 const GEMINI_AI_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
   'gemini-3.8-flash',
+  'gemini-4-argon',
+  'gemini-4-neon',
+  'gemini-4-carbon',
+  'gemma-4-31b-it',
+  'gemma-4-26b-a4b-it',
+];
+const LEGACY_GEMINI_MODELS = [
   'gemini-3.8-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.5-pro',
+  'gemini-2.0-flash',
+  'gemini-2.0-flash-lite',
+  'gemini-2.0-pro-exp-02-05',
   'gemini-1.5-flash',
   'gemini-1.5-pro',
   'gemini-flash-latest',
@@ -73,10 +97,11 @@ const ANTHROPIC_AI_MODELS = [
 ];
 const OPENAI_AI_MODELS = ['gpt-4o', 'gpt-4o-mini', 'o3-mini', 'o1', 'gpt-4-turbo'];
 const OPENROUTER_AI_MODELS = [
+  'google/gemma-4-31b-it:free',
+  'openrouter/free',
   'deepseek/deepseek-r1',
   'meta-llama/llama-3.3-70b-instruct',
   'qwen/qwen-2.5-72b-instruct',
-  'google/gemini-2.0-flash-001',
 ];
 const KNOWN_PROVIDER_MODELS = [
   ...NVIDIA_AI_MODELS,
@@ -93,15 +118,28 @@ function nvidiaModelFieldName(model: string) {
 function normalizeAiModelForProvider(provider: string, model: string) {
   const trimmed = model.trim().replace(/^models\//i, '');
   if (provider === 'gemini') {
-    if (!trimmed || NVIDIA_AI_MODELS.includes(trimmed) || OPENAI_AI_MODELS.includes(trimmed)) {
+    if (!trimmed || NVIDIA_AI_MODELS.includes(trimmed) || LEGACY_NVIDIA_MODELS.includes(trimmed) || OPENAI_AI_MODELS.includes(trimmed)) {
+      return DEFAULT_GEMINI_MODEL;
+    }
+    if (trimmed === 'gemini-2.5-flash-lite' || trimmed === 'gemini-2.0-flash-lite' || trimmed === 'gemini-3.8-flash-lite') {
+      return 'gemini-3.5-flash-lite';
+    }
+    if (LEGACY_GEMINI_MODELS.includes(trimmed)) {
       return DEFAULT_GEMINI_MODEL;
     }
     return trimmed;
   }
-  if (provider === 'nvidia' && (!trimmed || GEMINI_AI_MODELS.includes(trimmed) || OPENAI_AI_MODELS.includes(trimmed))) {
-    return 'google/gemma-4-31b-it';
+  if (provider === 'nvidia') {
+    if (!trimmed || GEMINI_AI_MODELS.includes(trimmed) || LEGACY_GEMINI_MODELS.includes(trimmed) || OPENAI_AI_MODELS.includes(trimmed)) {
+      return DEFAULT_NVIDIA_MODEL;
+    }
+    if (trimmed === 'google/gemma-4-31b-it') return 'google/gemma-3-12b-it';
+    if (trimmed === 'z-ai/glm-5.2') return 'z-ai/glm-5.3-flash';
+    if (trimmed === 'openai/gpt-oss-120b' || trimmed === 'openai/gpt-oss-20b') return 'nvidia/nemotron-3.5-lightning-30b-a3b';
+    if (LEGACY_NVIDIA_MODELS.includes(trimmed)) return DEFAULT_NVIDIA_MODEL;
+    return trimmed;
   }
-  if (provider === 'openai' && (!trimmed || NVIDIA_AI_MODELS.includes(trimmed) || GEMINI_AI_MODELS.includes(trimmed))) {
+  if (provider === 'openai' && (!trimmed || NVIDIA_AI_MODELS.includes(trimmed) || LEGACY_NVIDIA_MODELS.includes(trimmed) || GEMINI_AI_MODELS.includes(trimmed) || LEGACY_GEMINI_MODELS.includes(trimmed))) {
     return 'gpt-4o';
   }
   return trimmed;
@@ -601,9 +639,9 @@ async function buildFormValues(
   const resolvedMappings = resolveFieldMappings(resolvedExisting.fieldMappings, availableFields);
   const ocrProvider = source.ocrProvider ?? resolvedExisting.ai.ocr.provider;
   const submittedOcrModel = source.ocrModel ?? resolvedExisting.ai.ocr.model;
-  const ocrModel = ocrProvider === 'gemini_vision' && (/^nvidia\//i.test(submittedOcrModel) || submittedOcrModel === 'gemini-2.0-flash' || submittedOcrModel === 'gemini-2.0-flash-lite' || submittedOcrModel === 'gemini-flash-latest')
-    ? DEFAULT_GEMINI_MODEL
-    : (submittedOcrModel === 'gemini-2.0-flash' ? DEFAULT_GEMINI_MODEL : submittedOcrModel);
+  const ocrModel = ocrProvider === 'gemini_vision' && (/^nvidia\//i.test(submittedOcrModel) || LEGACY_GEMINI_MODELS.includes(submittedOcrModel))
+    ? (submittedOcrModel.endsWith('-lite') ? 'gemini-3.5-flash-lite' : DEFAULT_GEMINI_MODEL)
+    : (LEGACY_GEMINI_MODELS.includes(submittedOcrModel) ? DEFAULT_GEMINI_MODEL : submittedOcrModel);
 
   return {
     baseUrl: source.baseUrl ?? resolvedExisting.odoo.baseUrl,
@@ -1730,7 +1768,7 @@ router.post(
         endpoint = baseUrl.endsWith('/chat/completions') ? baseUrl : `${baseUrl}/chat/completions`;
         headers.Authorization = `Bearer ${apiKey}`;
         const isNvidia = provider === 'nvidia';
-        const isNvidiaGemma = isNvidia && model === 'google/gemma-4-31b-it';
+        const isNvidiaGemma = isNvidia && /^google\/gemma-/i.test(model);
         body = {
           model,
           messages: [{ role: 'user', content: 'Reply with the single word OK.' }],

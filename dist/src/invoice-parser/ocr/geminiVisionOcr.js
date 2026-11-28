@@ -49,18 +49,30 @@ function mimeTypeForImage(imagePath) {
         return 'image/webp';
     return 'image/png';
 }
+const DEPRECATED_GEMINI_OCR_MAP = {
+    'gemini-2.5-flash': 'gemini-4-hydrogen',
+    'gemini-2.5-pro': 'gemini-4-hydrogen',
+    'gemini-2.5-flash-lite': 'gemini-3.5-flash-lite',
+    'gemini-2.0-flash': 'gemini-4-hydrogen',
+    'gemini-2.0-flash-lite': 'gemini-3.5-flash-lite',
+    'gemini-1.5-flash': 'gemini-4-hydrogen',
+    'gemini-1.5-pro': 'gemini-4-hydrogen',
+    'gemini-flash-latest': 'gemini-4-hydrogen',
+    'gemini-3.8-flash-lite': 'gemini-3.5-flash-lite',
+};
 function normalizeGeminiOcrModel(rawModel) {
     const trimmed = String(rawModel || '').trim().replace(/^models\//i, '');
     if (!trimmed || /^nvidia\//i.test(trimmed)) {
-        return 'gemini-3.8-flash';
+        return 'gemini-4-hydrogen';
     }
-    return trimmed;
+    return DEPRECATED_GEMINI_OCR_MAP[trimmed.toLowerCase()] || trimmed;
 }
 function buildGeminiOcrModelTryOrder(primaryModel) {
-    const fallbacks = primaryModel.endsWith('-lite')
-        ? ['gemini-3.8-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.0-flash-lite', 'gemini-2.5-flash']
-        : ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.0-flash'];
-    return [...new Set([primaryModel, ...fallbacks])];
+    const normalized = normalizeGeminiOcrModel(primaryModel);
+    const fallbacks = normalized.endsWith('-lite')
+        ? ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemma-4-31b-it']
+        : ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemma-4-31b-it'];
+    return [...new Set([normalized, ...fallbacks])];
 }
 async function geminiVisionOcr(imagePaths, ocrConfig, geminiApiKey, geminiOAuthConnected) {
     const warnings = [];
@@ -165,7 +177,7 @@ async function geminiVisionOcr(imagePaths, ocrConfig, geminiApiKey, geminiOAuthC
                 payload = await response.json().catch(() => null);
                 if (response.ok)
                     break;
-                if (response.status === 404 && modelsToTry.length > 1) {
+                if ((response.status === 404 || response.status === 429) && modelsToTry.length > 1) {
                     continue;
                 }
                 break;

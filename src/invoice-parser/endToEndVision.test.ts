@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { isVisionConfigured } from './index';
+import {
+  buildGeminiModelTryOrder,
+  normalizeGeminiApiModelId,
+  normalizeNvidiaApiModelId,
+} from './aiInvoiceExtractor';
 
 test('isVisionConfigured returns true for OpenAI vision models with API key', () => {
   const gpt4oConfig = {
@@ -48,11 +53,11 @@ test('isVisionConfigured returns false for text-only OpenAI models', () => {
   assert.equal(isVisionConfigured(o3MiniConfig), false);
 });
 
-test('isVisionConfigured returns true for NVIDIA vision models', () => {
-  const gemmaConfig = {
+test('isVisionConfigured returns true for active NVIDIA vision models', () => {
+  const baseNvidiaConfig = {
     enabled: true,
     provider: 'nvidia' as const,
-    model: 'google/gemma-4-31b-it',
+    model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
     baseUrl: '',
     confidenceThreshold: 0.75,
     maxImages: 4,
@@ -65,7 +70,29 @@ test('isVisionConfigured returns true for NVIDIA vision models', () => {
     },
   };
 
-  assert.equal(isVisionConfigured(gemmaConfig), true);
+  assert.equal(isVisionConfigured(baseNvidiaConfig), true);
+  assert.equal(isVisionConfigured({ ...baseNvidiaConfig, model: 'google/gemma-3-12b-it' }), true);
+  assert.equal(isVisionConfigured({ ...baseNvidiaConfig, model: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning' }), true);
+  assert.equal(isVisionConfigured({ ...baseNvidiaConfig, model: 'minimaxai/minimax-m3.1-flash' }), true);
+});
+
+test('deprecated Gemini and NVIDIA model IDs normalize to active models and rotate cleanly', () => {
+  assert.equal(normalizeGeminiApiModelId('gemini-2.5-flash'), 'gemini-4-hydrogen');
+  assert.equal(normalizeGeminiApiModelId('gemini-2.0-flash'), 'gemini-4-hydrogen');
+  assert.equal(normalizeGeminiApiModelId('gemini-1.5-flash'), 'gemini-4-hydrogen');
+  assert.equal(normalizeGeminiApiModelId('gemini-2.5-flash-lite'), 'gemini-3.5-flash-lite');
+  assert.equal(normalizeGeminiApiModelId('gemini-4-hydrogen'), 'gemini-4-hydrogen');
+
+  assert.equal(normalizeNvidiaApiModelId('google/gemma-4-31b-it'), 'google/gemma-3-12b-it');
+  assert.equal(normalizeNvidiaApiModelId('z-ai/glm-5.2'), 'z-ai/glm-5.3-flash');
+  assert.equal(normalizeNvidiaApiModelId('nvidia/llama-3.1-nemotron-nano-vl-8b-v1'), 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+  assert.equal(normalizeNvidiaApiModelId('nvidia/nemotron-3.5-super-vl-120b-a12b'), 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+
+  const tryOrder = buildGeminiModelTryOrder('gemini-3.8-flash');
+  assert.equal(tryOrder[0], 'gemini-3.8-flash');
+  assert.ok(tryOrder.includes('gemini-4-hydrogen'));
+  assert.ok(tryOrder.includes('gemini-3.5-flash-lite'));
+  assert.ok(!tryOrder.some((m) => /^gemini-(1\.5|2\.0|2\.5)-/.test(m)));
 });
 
 test('isVisionConfigured returns true for Claude and Gemini vision models with keys', () => {
