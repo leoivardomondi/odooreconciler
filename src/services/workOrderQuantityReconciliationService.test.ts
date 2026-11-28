@@ -6,6 +6,7 @@ import {
   findMatchingSheetMaterial,
   determineTargetCuttingQuantity,
   doesLineMatchMoBoardMaterial,
+  computeSoBoardQuantityForMo,
   reconcileWorkOrderQuantitiesForMo,
 } from './workOrderQuantityReconciliationService';
 import { compareAndCombineJobSummaries } from './multiJobSummaryCombiner';
@@ -655,5 +656,87 @@ test('S03902 regression: combines 2 Job Summaries (291 + 294) and prevents Backe
     soBoardQuantity: null,
   });
   assert.equal(unmatchedTarget, null);
+});
+
+test('S04023 regression: never double-counts SO board line + cutting service line (20 + 20 = 40) and never overwrites MO before Job Summary exists', async () => {
+  const soLines = [
+    { id: 25660, name: 'BOARDS', product_id: false as const, product_uom_qty: 0, display_type: 'line_section' },
+    { id: 25663, name: 'Royal teak particle 18mm', product_id: [152, 'Royal teak particle 18mm'] as [number, string], product_uom_qty: 20, display_type: false as const },
+    { id: 25664, name: 'Cutting Royal teak particle 18mm', product_id: [619, 'Cutting Royal teak particle 18mm'] as [number, string], product_uom_qty: 20, display_type: false as const },
+    { id: 25665, name: 'Edge Banding Service Royal Teak', product_id: [128, 'Edge Banding Service Royal Teak'] as [number, string], product_uom_qty: 200, display_type: false as const },
+  ];
+
+  // 1. computeSoBoardQuantityForMo MUST return 20, NOT 40!
+  const soQty = computeSoBoardQuantityForMo(soLines, {
+    moProductName: 'Cutting Royal teak particle 18mm',
+    componentNames: ['Royal teak particle 18mm'],
+    matchedMaterial: null,
+  });
+  assert.equal(soQty, 20, 'Board line (20) + Cutting line (20) on same SO must NOT be summed into 40');
+
+  // 2. When NO Job Summary and NO approved PO exist yet, determineTargetCuttingQuantity MUST return null (do NOT overwrite MO)
+  const targetWithoutJobSummary = determineTargetCuttingQuantity({
+    matchedMaterial: null,
+    parsedJobSummary: null,
+    approvedPoQuantity: null,
+    soBoardQuantity: soQty,
+  });
+  assert.equal(targetWithoutJobSummary, null, 'Must not overwrite MO using SO lines when no Job Summary or PO exists');
+
+  // 3. Full reconcileWorkOrderQuantitiesForMo call when SO unlocked/edited to 20 BEFORE Job Summary upload:
+  //    MUST NOT double MO from 20 -> 40 and MUST NOT post a false "reconciled with Job Summary" chatter note!
+  const writtenMoQtys: number[] = [];
+  const chatterMessages: string[] = [];
+  const mockClient = {
+    searchReadRecords: async (model: string) => {
+      if (model === 'mrp.production') {
+        return [{
+          id: 7404,
+          name: 'WH/MO/06715',
+          product_id: [619, 'Cutting Royal teak particle 18mm'],
+          product_qty: 20,
+          qty_producing: 0,
+          qty_produced: 0,
+          state: 'confirmed',
+          origin: 'S04023',
+          company_id: [1, 'URBAN VIBE INTERIOR DESIGN COMPANY LTD'],
+        }];
+      }
+      if (model === 'stock.move') {
+        return [{ id: 1, product_id: [152, 'Royal teak particle 18mm'], product_uom_qty: 20, state: 'confirmed' }];
+      }
+      if (model === 'mrp.workorder') {
+        return [{ id: 1, name: 'Table Saw Cutting', qty_production: 20, qty_producing: 0, state: 'ready' }];
+      }
+      if (model === 'sale.order') return [{ id: 4209, name: 'S04023' }];
+      if (model === 'sale.order.line') return soLines;
+      if (model === 'purchase.order') return [];
+      return [];
+    },
+    getAttachments: async () => [], // No Job Summary PDF uploaded yet!
+    writeRecord: async (model: string, _ids: number[], vals: Record<string, unknown>) => {
+      if (model === 'mrp.production' && typeof vals.product_qty === 'number') {
+        writtenMoQtys.push(vals.product_qty);
+      }
+      return true;
+    },
+    callRecordMethod: async () => true,
+    postModelChatterMessage: async (_model: string, _id: number, body: string) => {
+      chatterMessages.push(body);
+      return 1;
+    },
+  } as unknown as OdooClient;
+
+  const res = await reconcileWorkOrderQuantitiesForMo(mockClient, 7404, {
+    soId: 4209,
+    soName: 'S04023',
+    preloadedSoLines: soLines,
+  });
+
+  assert.ok(res);
+  assert.equal(res.actionTaken, 'no_matching_material');
+  assert.equal(res.updatedQty, 20);
+  assert.deepEqual(writtenMoQtys, [], 'MO quantity must NOT be overwritten to 40');
+  assert.deepEqual(chatterMessages, [], 'No false "reconciled with Job Summary" chatter note may be posted');
 });
 

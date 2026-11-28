@@ -328,9 +328,54 @@ export function doesLineMatchMoBoardMaterial(input: {
   return false;
 }
 
+const activeMoReconciliationIds = new Set<number>();
+
 /**
- * Determines the target quantity to process from the matched Job Summary material,
- * approved Purchase Order, or Sales Order quoted lines (accounting for offcut allowances).
+ * Computes the material-specific Sales Order board quantity for an MO WITHOUT double-counting
+ * when the Sales Order has BOTH a physical board line (e.g. "Royal teak particle 18mm" qty 20)
+ * AND its corresponding cutting service line (e.g. "Cutting Royal teak particle 18mm" qty 20).
+ */
+export function computeSoBoardQuantityForMo(
+  soLines: PreloadedSoLine[],
+  options: {
+    moProductName?: string | null;
+    componentNames?: string[];
+    matchedMaterial?: ParsedSheetMaterial | null;
+  },
+): number | null {
+  const productSoLines = (soLines || []).filter((l) => !l.display_type);
+  const specificLines = productSoLines.filter((l) => {
+    const prodName = relationLabel(l.product_id) || l.name || '';
+    return doesLineMatchMoBoardMaterial({
+      lineProductName: prodName,
+      moProductName: options.moProductName,
+      componentNames: options.componentNames,
+      matchedMaterial: options.matchedMaterial,
+    });
+  });
+
+  if (specificLines.length === 0) return null;
+
+  const cuttingLines = specificLines.filter((l) => {
+    const prodName = relationLabel(l.product_id) || l.name || '';
+    return /^cutting\b/i.test(prodName.trim()) || isCuttingProductOrWorkOrder(prodName);
+  });
+  const physicalBoardLines = specificLines.filter((l) => !cuttingLines.includes(l));
+
+  // Never sum physical board lines + cutting service lines together (20 + 20 = 40 bug on S04023):
+  // prefer the cutting service line(s) when present, otherwise sum the physical board line(s).
+  const linesToSum = cuttingLines.length > 0 ? cuttingLines : physicalBoardLines;
+  const total = linesToSum.reduce((sum, l) => sum + (Number(l.product_uom_qty) || 0), 0);
+  return total > 0 ? total : null;
+}
+
+/**
+ * Determines the target quantity to process from the matched Job Summary material
+ * or approved Purchase Order (accounting for offcut allowances via Sales Order / PO).
+ *
+ * IMPORTANT: Never uses `soBoardQuantity` alone when neither a Job Summary nor an approved PO
+ * matched this MO — otherwise unlocking/editing an SO before uploading a Job Summary would
+ * overwrite the MO and falsely post "reconciled with Job Summary".
  */
 export function determineTargetCuttingQuantity(input: {
   matchedMaterial?: ParsedSheetMaterial | null;
@@ -373,12 +418,7 @@ export function determineTargetCuttingQuantity(input: {
     return approvedPoQuantity;
   }
 
-  // 4. Material-specific Sales Order board quantity if available
-  if (typeof soBoardQuantity === 'number' && soBoardQuantity > 0) {
-    return soBoardQuantity;
-  }
-
-  // 5 & 6. Fallback to optimizedSheets / totalPanels ONLY when the Job Summary had NO
+  // 4 & 5. Fallback to optimizedSheets / totalPanels ONLY when the Job Summary had NO
   // sheetMaterials breakdown at all. If sheetMaterials existed (>0) and none matched this MO,
   // optimizedSheets/totalPanels belong to OTHER board materials and must never overwrite this MO!
   const hasUnmatchedSheetMaterials =
@@ -455,6 +495,33 @@ export interface PreloadedSoLine {
  * against the Job Summary and approved PO requirements.
  */
 export async function reconcileWorkOrderQuantitiesForMo(
+  client: OdooClient,
+  moId: number,
+  options?: {
+    parsedJobSummary?: ParsedJobSummaryResult;
+    soId?: number;
+    soName?: string;
+    actorName?: string;
+    excludedMaterialNames?: string[];
+    preloadedMo?: PreloadedMoRecord;
+    preloadedRawMoves?: PreloadedMoRawMove[];
+    preloadedWorkorders?: PreloadedMoWorkorder[];
+    preloadedPoLines?: PreloadedBoardPoLine[];
+    preloadedSoLines?: PreloadedSoLine[];
+  },
+): Promise<WorkOrderReconciliationResult | null> {
+  if (activeMoReconciliationIds.has(moId)) {
+    return null;
+  }
+  activeMoReconciliationIds.add(moId);
+  try {
+    return await reconcileWorkOrderQuantitiesForMoInner(client, moId, options);
+  } finally {
+    activeMoReconciliationIds.delete(moId);
+  }
+}
+
+async function reconcileWorkOrderQuantitiesForMoInner(
   client: OdooClient,
   moId: number,
   options?: {
@@ -702,20 +769,11 @@ export async function reconcileWorkOrderQuantitiesForMo(
           limit: 100,
         }));
 
-      const productSoLines = soLines.filter((l) => !l.display_type);
-      const specificLines = productSoLines.filter((l) => {
-        const prodName = relationLabel(l.product_id) || l.name || '';
-        return doesLineMatchMoBoardMaterial({
-          lineProductName: prodName,
-          moProductName,
-          componentNames,
-          matchedMaterial: matchResult?.material,
-        });
+      soBoardQty = computeSoBoardQuantityForMo(soLines, {
+        moProductName,
+        componentNames,
+        matchedMaterial: matchResult?.material,
       });
-
-      if (specificLines.length > 0) {
-        soBoardQty = specificLines.reduce((sum, l) => sum + (Number(l.product_uom_qty) || 0), 0);
-      }
     } catch {
       // Non-blocking SO line lookup
     }
@@ -939,17 +997,19 @@ export async function reconcileWorkOrderQuantitiesForMo(
     }).catch(() => null);
   }
 
+  const reconciledFromJobSummary = Boolean(matchResult?.material || parsed);
+  const sourceLabel = reconciledFromJobSummary ? 'Job Summary' : 'Approved Purchase Order';
   const matchedMaterialDesc = matchResult?.material
     ? (matchResult.material.name.toLowerCase().includes('mm')
         ? matchResult.material.name
         : `${matchResult.material.name}${matchResult.material.thickness_mm ? ` ${matchResult.material.thickness_mm}mm` : ''}`).trim()
-    : 'Job Summary Board';
+    : (reconciledFromJobSummary ? 'Job Summary Board' : 'Approved PO Board');
 
   // 5. Post audit log notes on MO chatter
   const actorInfo = options?.actorName ? `\nUpdated by: ${options.actorName}` : '';
   const moChatterHtml =
-    `<p>✂️ <strong>Work Order Cutting Quantity Reconciled with Job Summary</strong></p>` +
-    `<p>Quantity to be processed on MO <strong>${mo.name}</strong> (${moProductName}) adjusted from <strong>${currentQty}</strong> to <strong>${targetQty}</strong> to match Job Summary requirements (${matchedMaterialDesc}: ${targetQty} sheets/panels).</p>` +
+    `<p>✂️ <strong>Work Order Cutting Quantity Reconciled with ${sourceLabel}</strong></p>` +
+    `<p>Quantity to be processed on MO <strong>${mo.name}</strong> (${moProductName}) adjusted from <strong>${currentQty}</strong> to <strong>${targetQty}</strong> to match ${sourceLabel} requirements (${matchedMaterialDesc}: ${targetQty} sheets/panels).</p>` +
     `<p>Raw material component stock requirement updated to <strong>${targetQty}</strong> and re-reserved.</p>` +
     (actorInfo ? `<p><em>${actorInfo}</em></p>` : '');
 
@@ -962,7 +1022,7 @@ export async function reconcileWorkOrderQuantitiesForMo(
   // 6. Cross-alert note on Sales Order chatter
   if (soId) {
     const soChatterHtml =
-      `<p>✂️ <strong>Work Order Cutting Quantity Adjusted:</strong> MO <strong>${mo.name}</strong> (${moProductName}) work order quantity modified from <strong>${currentQty}</strong> to <strong>${targetQty}</strong> to match Job Summary requirements.</p>`;
+      `<p>✂️ <strong>Work Order Cutting Quantity Adjusted:</strong> MO <strong>${mo.name}</strong> (${moProductName}) work order quantity modified from <strong>${currentQty}</strong> to <strong>${targetQty}</strong> to match ${sourceLabel} requirements.</p>`;
     await client.postModelChatterMessage('sale.order', soId, soChatterHtml, undefined, {
       skipSoSync: true,
       checkExisting: true,
