@@ -762,7 +762,9 @@ export function summarizeNamedStaffAttendance(
   });
 }
 
-// ─── Sharon & Candy — Uninvoiced / Unpaid Sales Orders & Undone Activities ───
+// ─── Sharon & Candy — Uninvoiced / Unpaid / Old Partial Sales Orders & Undone Activities ───
+
+export const OLD_BILLING_ORDER_AGE_DAYS = 14;
 
 export interface SalesOrderBillingIssueRow {
   soId: number;
@@ -770,9 +772,11 @@ export interface SalesOrderBillingIssueRow {
   salespersonName: string;
   clientName: string;
   orderDate: string;
+  ageDays: number;
+  isOldOrder: boolean;
   amountTotal: number;
   amountResidual: number;
-  issueType: 'no_invoice' | 'unpaid_invoice';
+  issueType: 'no_invoice' | 'unpaid_invoice' | 'partial_payment';
   issueLabel: string;
   hasPendingActivity: boolean;
   pendingActivityCount: number;
@@ -787,6 +791,10 @@ export interface SalespersonBillingBacklogSummary {
   totalConfirmedSos: number;
   lacksInvoiceCount: number;
   lacksPaymentCount: number;
+  unpaidCount: number;
+  oldUnpaidCount: number;
+  partialPaymentCount: number;
+  oldPartialPaymentCount: number;
   totalBacklogCount: number;
   withPendingActivityCount: number;
   noInvoiceWithActivityCount: number;
@@ -799,11 +807,16 @@ export interface SalesTeamBillingBacklogReport {
   baselineDate: string;
   reportStart: string;
   reportEnd: string;
+  oldOrderThresholdDays: number;
   bySalesperson: SalespersonBillingBacklogSummary[];
   totals: {
     totalConfirmedSos: number;
     lacksInvoiceCount: number;
     lacksPaymentCount: number;
+    unpaidCount: number;
+    oldUnpaidCount: number;
+    partialPaymentCount: number;
+    oldPartialPaymentCount: number;
     totalBacklogCount: number;
     withPendingActivityCount: number;
     totalOutstandingAmount: number;
@@ -812,10 +825,19 @@ export interface SalesTeamBillingBacklogReport {
   fetchError?: string;
 }
 
+function diffDaysBetweenDates(olderDateStr: string, referenceDateStr: string): number {
+  if (!olderDateStr || !referenceDateStr) return 0;
+  const olderMs = Date.parse(`${olderDateStr.slice(0, 10)}T00:00:00Z`);
+  const refMs = Date.parse(`${referenceDateStr.slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(olderMs) || !Number.isFinite(refMs)) return 0;
+  return Math.max(0, Math.floor((refMs - olderMs) / 86400000));
+}
+
 export function summarizeSalesOrdersBillingBacklog(input: {
   baselineDate: string;
   reportStart: string;
   reportEnd: string;
+  oldOrderThresholdDays?: number;
   salesUsers: Array<{ id: number; name: string }>;
   saleOrders: Array<{
     id: number;
@@ -830,6 +852,11 @@ export function summarizeSalesOrdersBillingBacklog(input: {
   }>;
   invoices: Array<{
     id: number;
+    name?: string;
+    invoice_origin?: string | false;
+    invoice_user_id?: [number, string] | false;
+    partner_id?: [number, string] | false;
+    invoice_date?: string | false;
     state?: string;
     move_type?: string;
     payment_state?: string | false;
@@ -845,6 +872,7 @@ export function summarizeSalesOrdersBillingBacklog(input: {
     state?: string | false;
   }>;
 }): SalesTeamBillingBacklogReport {
+  const oldThreshold = Math.max(1, Number(input.oldOrderThresholdDays || OLD_BILLING_ORDER_AGE_DAYS));
   const invoiceMap = new Map<number, (typeof input.invoices)[number]>();
   for (const inv of input.invoices || []) {
     invoiceMap.set(inv.id, inv);
@@ -855,39 +883,19 @@ export function summarizeSalesOrdersBillingBacklog(input: {
   }
 
   const summaryByUserId = new Map<number, SalespersonBillingBacklogSummary>();
-  for (const u of input.salesUsers || []) {
-    summaryByUserId.set(u.id, {
-      userId: u.id,
-      name: u.name,
-      totalConfirmedSos: 0,
-      lacksInvoiceCount: 0,
-      lacksPaymentCount: 0,
-      totalBacklogCount: 0,
-      withPendingActivityCount: 0,
-      noInvoiceWithActivityCount: 0,
-      unpaidWithActivityCount: 0,
-      totalOutstandingAmount: 0,
-      inReportPeriodCount: 0,
-    });
-  }
-
-  const items: SalesOrderBillingIssueRow[] = [];
-
-  for (const so of input.saleOrders || []) {
-    const soName = String(so.name || '').trim();
-    if (!soName || soName.toUpperCase().startsWith('VA/')) continue;
-    const uid = Array.isArray(so.user_id) ? Number(so.user_id[0]) : 0;
-    const uName = Array.isArray(so.user_id) ? String(so.user_id[1] || '').trim() : '';
-    if (!uid || !isSharonOrCandyName(uName)) continue;
-
-    let personSummary = summaryByUserId.get(uid);
-    if (!personSummary) {
-      personSummary = {
+  const ensureSummary = (uid: number, uName: string): SalespersonBillingBacklogSummary => {
+    let existing = summaryByUserId.get(uid);
+    if (!existing) {
+      existing = {
         userId: uid,
         name: uName,
         totalConfirmedSos: 0,
         lacksInvoiceCount: 0,
         lacksPaymentCount: 0,
+        unpaidCount: 0,
+        oldUnpaidCount: 0,
+        partialPaymentCount: 0,
+        oldPartialPaymentCount: 0,
         totalBacklogCount: 0,
         withPendingActivityCount: 0,
         noInvoiceWithActivityCount: 0,
@@ -895,19 +903,68 @@ export function summarizeSalesOrdersBillingBacklog(input: {
         totalOutstandingAmount: 0,
         inReportPeriodCount: 0,
       };
-      summaryByUserId.set(uid, personSummary);
+      summaryByUserId.set(uid, existing);
     }
+    return existing;
+  };
+
+  for (const u of input.salesUsers || []) {
+    ensureSummary(u.id, u.name);
+  }
+
+  const items: SalesOrderBillingIssueRow[] = [];
+  const handledInvoiceIds = new Set<number>();
+  const seenSoIds = new Set<number>();
+
+  const pickTopActivity = (allOpenActIds: number[]) => {
+    const openActivities = allOpenActIds
+      .map((id) => activityMap.get(id))
+      .filter((a): a is NonNullable<typeof a> => Boolean(a));
+    const hasPendingActivity = allOpenActIds.length > 0;
+    const sortedActivities = [...openActivities].sort((a, b) => {
+      const aOverdue = String(a.state || '').toLowerCase() === 'overdue' ? 1 : 0;
+      const bOverdue = String(b.state || '').toLowerCase() === 'overdue' ? 1 : 0;
+      if (bOverdue !== aOverdue) return bOverdue - aOverdue;
+      return String(a.date_deadline || '9999-12-31').localeCompare(String(b.date_deadline || '9999-12-31'));
+    });
+    const topAct = sortedActivities[0] || null;
+    const topActSummary = topAct
+      ? (String(topAct.summary || '').trim() || (Array.isArray(topAct.activity_type_id) ? String(topAct.activity_type_id[1] || '').trim() : '') || 'Pending activity')
+      : (hasPendingActivity ? 'Pending activity' : null);
+    const isActivityOverdue = openActivities.some((a) => String(a.state || '').toLowerCase() === 'overdue');
+    return {
+      hasPendingActivity,
+      pendingActivityCount: allOpenActIds.length,
+      pendingActivitySummary: topActSummary,
+      pendingActivityDeadline: topAct?.date_deadline ? String(topAct.date_deadline) : null,
+      isActivityOverdue,
+    };
+  };
+
+  for (const so of input.saleOrders || []) {
+    if (seenSoIds.has(so.id)) continue;
+    seenSoIds.add(so.id);
+
+    const soName = String(so.name || '').trim();
+    if (!soName || soName.toUpperCase().startsWith('VA/')) continue;
+    const uid = Array.isArray(so.user_id) ? Number(so.user_id[0]) : 0;
+    const uName = Array.isArray(so.user_id) ? String(so.user_id[1] || '').trim() : '';
+    if (!uid || !isSharonOrCandyName(uName)) continue;
 
     const orderDate = nairobiDateKey(so.date_order ? String(so.date_order) : null) || String(so.date_order || '').slice(0, 10);
-    if (orderDate && orderDate < input.baselineDate) continue;
     if (orderDate && orderDate > input.reportEnd) continue;
 
+    const personSummary = ensureSummary(uid, uName);
     personSummary.totalConfirmedSos += 1;
 
     const linkedInvoiceIds = Array.isArray(so.invoice_ids) ? so.invoice_ids : [];
     const nonCancelledCustomerInvoices = linkedInvoiceIds
       .map((id) => invoiceMap.get(id))
       .filter((inv): inv is NonNullable<typeof inv> => Boolean(inv && inv.move_type === 'out_invoice' && inv.state !== 'cancel'));
+    for (const inv of nonCancelledCustomerInvoices) {
+      handledInvoiceIds.add(inv.id);
+    }
+
     const postedInvoices = nonCancelledCustomerInvoices.filter((inv) => inv.state === 'posted');
     const draftInvoices = nonCancelledCustomerInvoices.filter((inv) => inv.state === 'draft');
 
@@ -922,47 +979,51 @@ export function summarizeSalesOrdersBillingBacklog(input: {
 
     const soActIds = Array.isArray(so.activity_ids) ? so.activity_ids : [];
     const invActIds = nonCancelledCustomerInvoices.flatMap((inv) => (Array.isArray(inv.activity_ids) ? inv.activity_ids : []));
-    const allOpenActIds = [...new Set([...soActIds, ...invActIds])];
-    const openActivities = allOpenActIds
-      .map((id) => activityMap.get(id))
-      .filter((a): a is NonNullable<typeof a> => Boolean(a));
-
-    const hasPendingActivity = allOpenActIds.length > 0;
-    const sortedActivities = [...openActivities].sort((a, b) => {
-      const aOverdue = String(a.state || '').toLowerCase() === 'overdue' ? 1 : 0;
-      const bOverdue = String(b.state || '').toLowerCase() === 'overdue' ? 1 : 0;
-      if (bOverdue !== aOverdue) return bOverdue - aOverdue;
-      return String(a.date_deadline || '9999-12-31').localeCompare(String(b.date_deadline || '9999-12-31'));
-    });
-    const topAct = sortedActivities[0] || null;
-    const topActSummary = topAct
-      ? (String(topAct.summary || '').trim() || (Array.isArray(topAct.activity_type_id) ? String(topAct.activity_type_id[1] || '').trim() : '') || 'Pending activity')
-      : (hasPendingActivity ? 'Pending activity' : null);
-    const isActivityOverdue = openActivities.some((a) => String(a.state || '').toLowerCase() === 'overdue');
+    const actInfo = pickTopActivity([...new Set([...soActIds, ...invActIds])]);
 
     const amountTotal = Number(so.amount_total || 0);
     const amountResidual = lacksInvoice
       ? amountTotal
       : unpaidPostedInvoices.reduce((sum, inv) => sum + Number(inv.amount_residual ?? inv.amount_total ?? 0), 0);
 
-    const hasPartialPayment = unpaidPostedInvoices.some((inv) => String(inv.payment_state || '').toLowerCase() === 'partial');
+    const earliestInvoiceDate = unpaidPostedInvoices
+      .map((inv) => String(inv.invoice_date || '').slice(0, 10))
+      .filter(Boolean)
+      .sort()[0];
+    const effectiveDate = orderDate || earliestInvoiceDate || input.reportEnd;
+    const ageDays = diffDaysBetweenDates(effectiveDate, input.reportEnd);
+    const isOldOrder = ageDays >= oldThreshold;
+
+    const hasPartialPayment = !lacksInvoice && unpaidPostedInvoices.some((inv) => String(inv.payment_state || '').toLowerCase() === 'partial');
+    const issueType: SalesOrderBillingIssueRow['issueType'] = lacksInvoice
+      ? 'no_invoice'
+      : (hasPartialPayment ? 'partial_payment' : 'unpaid_invoice');
     const issueLabel = lacksInvoice
-      ? (draftInvoices.length > 0 && postedInvoices.length === 0 ? 'Draft Invoice' : 'No Invoice')
-      : (hasPartialPayment ? 'Partial Payment' : 'Unpaid Invoice');
+      ? (draftInvoices.length > 0 && postedInvoices.length === 0 ? 'Draft Invoice' : (isOldOrder ? 'Old No Invoice' : 'No Invoice'))
+      : hasPartialPayment
+        ? (isOldOrder ? 'Old Partial Paid' : 'Partial Payment')
+        : (isOldOrder ? 'Old Unpaid' : 'Unpaid Invoice');
 
     personSummary.totalBacklogCount += 1;
     personSummary.totalOutstandingAmount += amountResidual;
-    if (orderDate >= input.reportStart && orderDate <= input.reportEnd) {
+    if (effectiveDate >= input.reportStart && effectiveDate <= input.reportEnd) {
       personSummary.inReportPeriodCount += 1;
     }
-    if (lacksInvoice) {
+    if (issueType === 'no_invoice') {
       personSummary.lacksInvoiceCount += 1;
-      if (hasPendingActivity) personSummary.noInvoiceWithActivityCount += 1;
+      if (actInfo.hasPendingActivity) personSummary.noInvoiceWithActivityCount += 1;
     } else {
       personSummary.lacksPaymentCount += 1;
-      if (hasPendingActivity) personSummary.unpaidWithActivityCount += 1;
+      if (issueType === 'partial_payment') {
+        personSummary.partialPaymentCount += 1;
+        if (isOldOrder) personSummary.oldPartialPaymentCount += 1;
+      } else {
+        personSummary.unpaidCount += 1;
+        if (isOldOrder) personSummary.oldUnpaidCount += 1;
+      }
+      if (actInfo.hasPendingActivity) personSummary.unpaidWithActivityCount += 1;
     }
-    if (hasPendingActivity) {
+    if (actInfo.hasPendingActivity) {
       personSummary.withPendingActivityCount += 1;
     }
 
@@ -971,16 +1032,76 @@ export function summarizeSalesOrdersBillingBacklog(input: {
       soName,
       salespersonName: personSummary.name,
       clientName: Array.isArray(so.partner_id) ? String(so.partner_id[1] || 'Unknown') : 'Unknown',
-      orderDate,
+      orderDate: effectiveDate,
+      ageDays,
+      isOldOrder,
       amountTotal,
       amountResidual,
-      issueType: lacksInvoice ? 'no_invoice' : 'unpaid_invoice',
+      issueType,
       issueLabel,
-      hasPendingActivity,
-      pendingActivityCount: allOpenActIds.length,
-      pendingActivitySummary: topActSummary,
-      pendingActivityDeadline: topAct?.date_deadline ? String(topAct.date_deadline) : null,
-      isActivityOverdue,
+      ...actInfo,
+    });
+  }
+
+  // Also include any standalone unpaid/partially paid posted customer invoices owned by Sharon or Candy
+  // that were not already matched via a fetched sale.order (e.g. older invoices or direct invoices).
+  for (const inv of input.invoices || []) {
+    if (handledInvoiceIds.has(inv.id)) continue;
+    if (inv.move_type !== 'out_invoice' || inv.state !== 'posted') continue;
+    const payState = String(inv.payment_state || '').toLowerCase();
+    if (!['not_paid', 'partial'].includes(payState)) continue;
+
+    const uid = Array.isArray(inv.invoice_user_id) ? Number(inv.invoice_user_id[0]) : 0;
+    const uName = Array.isArray(inv.invoice_user_id) ? String(inv.invoice_user_id[1] || '').trim() : '';
+    if (!uid || !isSharonOrCandyName(uName)) continue;
+
+    const originRef = String(inv.invoice_origin || inv.name || `INV#${inv.id}`).trim();
+    if (originRef.toUpperCase().startsWith('VA/')) continue;
+
+    const invDate = String(inv.invoice_date || '').slice(0, 10) || input.reportEnd;
+    if (invDate > input.reportEnd) continue;
+
+    const personSummary = ensureSummary(uid, uName);
+    const ageDays = diffDaysBetweenDates(invDate, input.reportEnd);
+    const isOldOrder = ageDays >= oldThreshold;
+    const isPartial = payState === 'partial';
+    const actInfo = pickTopActivity(Array.isArray(inv.activity_ids) ? inv.activity_ids : []);
+    const amountTotal = Number(inv.amount_total || 0);
+    const amountResidual = Number(inv.amount_residual ?? amountTotal);
+
+    personSummary.totalBacklogCount += 1;
+    personSummary.lacksPaymentCount += 1;
+    personSummary.totalOutstandingAmount += amountResidual;
+    if (invDate >= input.reportStart && invDate <= input.reportEnd) {
+      personSummary.inReportPeriodCount += 1;
+    }
+    if (isPartial) {
+      personSummary.partialPaymentCount += 1;
+      if (isOldOrder) personSummary.oldPartialPaymentCount += 1;
+    } else {
+      personSummary.unpaidCount += 1;
+      if (isOldOrder) personSummary.oldUnpaidCount += 1;
+    }
+    if (actInfo.hasPendingActivity) {
+      personSummary.withPendingActivityCount += 1;
+      personSummary.unpaidWithActivityCount += 1;
+    }
+
+    items.push({
+      soId: -inv.id,
+      soName: inv.invoice_origin ? `${String(inv.invoice_origin).trim()} (${inv.name || `INV#${inv.id}`})` : (inv.name || `INV#${inv.id}`),
+      salespersonName: personSummary.name,
+      clientName: Array.isArray(inv.partner_id) ? String(inv.partner_id[1] || 'Unknown') : 'Unknown',
+      orderDate: invDate,
+      ageDays,
+      isOldOrder,
+      amountTotal,
+      amountResidual,
+      issueType: isPartial ? 'partial_payment' : 'unpaid_invoice',
+      issueLabel: isPartial
+        ? (isOldOrder ? 'Old Partial Paid' : 'Partial Payment')
+        : (isOldOrder ? 'Old Unpaid' : 'Unpaid Invoice'),
+      ...actInfo,
     });
   }
 
@@ -988,15 +1109,17 @@ export function summarizeSalesOrdersBillingBacklog(input: {
     (a, b) => b.withPendingActivityCount - a.withPendingActivityCount || b.totalBacklogCount - a.totalBacklogCount || a.name.localeCompare(b.name),
   );
 
-  // Prioritize SOs with undone activities at the very top, then overdue activities, then uninvoiced, then newest
+  // Prioritize: 1) Undone Odoo activities (overdue first), 2) Old unpaid & old partial orders (oldest first), 3) Remaining orders (oldest first)
   items.sort((a, b) => {
     const actDiff = (b.hasPendingActivity ? 1 : 0) - (a.hasPendingActivity ? 1 : 0);
     if (actDiff !== 0) return actDiff;
     const overdueDiff = (b.isActivityOverdue ? 1 : 0) - (a.isActivityOverdue ? 1 : 0);
     if (overdueDiff !== 0) return overdueDiff;
-    const typeDiff = (a.issueType === 'no_invoice' ? 0 : 1) - (b.issueType === 'no_invoice' ? 0 : 1);
-    if (typeDiff !== 0) return typeDiff;
-    return b.orderDate.localeCompare(a.orderDate) || b.soId - a.soId;
+    const oldPayDiff = ((b.isOldOrder && b.issueType !== 'no_invoice') ? 1 : 0) - ((a.isOldOrder && a.issueType !== 'no_invoice') ? 1 : 0);
+    if (oldPayDiff !== 0) return oldPayDiff;
+    const oldDiff = (b.isOldOrder ? 1 : 0) - (a.isOldOrder ? 1 : 0);
+    if (oldDiff !== 0) return oldDiff;
+    return b.ageDays - a.ageDays || b.amountResidual - a.amountResidual || a.soName.localeCompare(b.soName);
   });
 
   const totals = bySalesperson.reduce(
@@ -1004,6 +1127,10 @@ export function summarizeSalesOrdersBillingBacklog(input: {
       acc.totalConfirmedSos += row.totalConfirmedSos;
       acc.lacksInvoiceCount += row.lacksInvoiceCount;
       acc.lacksPaymentCount += row.lacksPaymentCount;
+      acc.unpaidCount += row.unpaidCount;
+      acc.oldUnpaidCount += row.oldUnpaidCount;
+      acc.partialPaymentCount += row.partialPaymentCount;
+      acc.oldPartialPaymentCount += row.oldPartialPaymentCount;
       acc.totalBacklogCount += row.totalBacklogCount;
       acc.withPendingActivityCount += row.withPendingActivityCount;
       acc.totalOutstandingAmount += row.totalOutstandingAmount;
@@ -1013,6 +1140,10 @@ export function summarizeSalesOrdersBillingBacklog(input: {
       totalConfirmedSos: 0,
       lacksInvoiceCount: 0,
       lacksPaymentCount: 0,
+      unpaidCount: 0,
+      oldUnpaidCount: 0,
+      partialPaymentCount: 0,
+      oldPartialPaymentCount: 0,
       totalBacklogCount: 0,
       withPendingActivityCount: 0,
       totalOutstandingAmount: 0,
@@ -1023,6 +1154,7 @@ export function summarizeSalesOrdersBillingBacklog(input: {
     baselineDate: input.baselineDate,
     reportStart: input.reportStart,
     reportEnd: input.reportEnd,
+    oldOrderThresholdDays: oldThreshold,
     bySalesperson,
     totals,
     items,
@@ -1059,48 +1191,104 @@ async function fetchSalesTeamBillingBacklog(
     }
 
     const userIds = salesUsers.map((u) => u.id);
-    const saleOrders = await fetchAllOdooPaginated<{
-      id: number;
-      name: string;
-      partner_id?: [number, string] | false;
-      user_id?: [number, string] | false;
-      date_order?: string | false;
-      amount_total?: number;
-      invoice_status?: string | false;
-      invoice_ids?: number[] | false;
-      activity_ids?: number[] | false;
-    }>(
-      client,
-      'sale.order',
-      [
-        ['company_id', '=', companyId],
-        ['state', 'in', ['sale', 'done']],
-        ['user_id', 'in', userIds],
-        ['date_order', '>=', `${baselineDate} 00:00:00`],
-      ],
-      ['id', 'name', 'partner_id', 'user_id', 'date_order', 'amount_total', 'invoice_status', 'invoice_ids', 'activity_ids'],
-      'date_order desc, id desc',
-      500,
-    );
 
-    const allInvoiceIds = [...new Set(saleOrders.flatMap((o) => (Array.isArray(o.invoice_ids) ? o.invoice_ids : [])))];
-    const invoices: Array<{
-      id: number;
-      state?: string;
-      move_type?: string;
-      payment_state?: string | false;
-      amount_residual?: number;
-      amount_total?: number;
-      activity_ids?: number[] | false;
-    }> = [];
-    for (let i = 0; i < allInvoiceIds.length; i += 250) {
-      const batch = await client.searchReadRecords<(typeof invoices)[number]>('account.move', {
-        domain: [['id', 'in', allInvoiceIds.slice(i, i + 250)]],
-        fields: ['id', 'state', 'move_type', 'payment_state', 'amount_residual', 'amount_total', 'activity_ids'],
+    // Fetch ALL-TIME uninvoiced confirmed SOs + ALL-TIME unpaid/partially paid posted customer invoices in parallel
+    // (fast, targeted queries so old 2025/2026 unpaid & partially paid orders are never missed).
+    const [uninvoicedSos, unpaidOrPartialInvoices] = await Promise.all([
+      fetchAllOdooPaginated<{
+        id: number;
+        name: string;
+        partner_id?: [number, string] | false;
+        user_id?: [number, string] | false;
+        date_order?: string | false;
+        amount_total?: number;
+        invoice_status?: string | false;
+        invoice_ids?: number[] | false;
+        activity_ids?: number[] | false;
+      }>(
+        client,
+        'sale.order',
+        [
+          ['company_id', '=', companyId],
+          ['state', 'in', ['sale', 'done']],
+          ['user_id', 'in', userIds],
+          '|',
+          ['invoice_status', '=', 'to invoice'],
+          ['invoice_ids', '=', false],
+        ],
+        ['id', 'name', 'partner_id', 'user_id', 'date_order', 'amount_total', 'invoice_status', 'invoice_ids', 'activity_ids'],
+        'date_order asc, id asc',
+        500,
+      ),
+      fetchAllOdooPaginated<{
+        id: number;
+        name?: string;
+        invoice_origin?: string | false;
+        invoice_user_id?: [number, string] | false;
+        partner_id?: [number, string] | false;
+        invoice_date?: string | false;
+        state?: string;
+        move_type?: string;
+        payment_state?: string | false;
+        amount_residual?: number;
+        amount_total?: number;
+        activity_ids?: number[] | false;
+      }>(
+        client,
+        'account.move',
+        [
+          ['company_id', '=', companyId],
+          ['move_type', '=', 'out_invoice'],
+          ['state', '=', 'posted'],
+          ['payment_state', 'in', ['not_paid', 'partial']],
+          ['invoice_user_id', 'in', userIds],
+        ],
+        ['id', 'name', 'invoice_origin', 'invoice_user_id', 'partner_id', 'invoice_date', 'state', 'move_type', 'payment_state', 'amount_residual', 'amount_total', 'activity_ids'],
+        'invoice_date asc, id asc',
+        500,
+      ),
+    ]);
+
+    // Fetch the SOs linked to those unpaid/partial invoices so we capture SO-level dates & open activities too
+    const unpaidInvoiceIds = unpaidOrPartialInvoices.map((inv) => inv.id);
+    const linkedSosForUnpaid = unpaidInvoiceIds.length > 0
+      ? await client.searchReadRecords<(typeof uninvoicedSos)[number]>('sale.order', {
+          domain: [
+            ['company_id', '=', companyId],
+            ['state', 'in', ['sale', 'done']],
+            ['user_id', 'in', userIds],
+            ['invoice_ids', 'in', unpaidInvoiceIds],
+          ],
+          fields: ['id', 'name', 'partner_id', 'user_id', 'date_order', 'amount_total', 'invoice_status', 'invoice_ids', 'activity_ids'],
+          limit: 500,
+        }).catch(() => [])
+      : [];
+
+    const saleOrdersMap = new Map<number, (typeof uninvoicedSos)[number]>();
+    for (const so of [...uninvoicedSos, ...linkedSosForUnpaid]) {
+      saleOrdersMap.set(so.id, so);
+    }
+    const saleOrders = [...saleOrdersMap.values()];
+
+    // Fetch any additional linked invoices referenced by those SOs (e.g. draft invoices on `to invoice` SOs)
+    const knownInvoiceIds = new Set(unpaidOrPartialInvoices.map((inv) => inv.id));
+    const missingInvoiceIds = [
+      ...new Set(
+        saleOrders
+          .flatMap((o) => (Array.isArray(o.invoice_ids) ? o.invoice_ids : []))
+          .filter((id) => !knownInvoiceIds.has(id)),
+      ),
+    ];
+    const extraInvoices: typeof unpaidOrPartialInvoices = [];
+    for (let i = 0; i < missingInvoiceIds.length; i += 250) {
+      const batch = await client.searchReadRecords<(typeof unpaidOrPartialInvoices)[number]>('account.move', {
+        domain: [['id', 'in', missingInvoiceIds.slice(i, i + 250)]],
+        fields: ['id', 'name', 'invoice_origin', 'invoice_user_id', 'partner_id', 'invoice_date', 'state', 'move_type', 'payment_state', 'amount_residual', 'amount_total', 'activity_ids'],
         limit: 300,
       }).catch(() => []);
-      invoices.push(...batch);
+      extraInvoices.push(...batch);
     }
+    const invoices = [...unpaidOrPartialInvoices, ...extraInvoices];
 
     const allActivityIds = [
       ...new Set([
@@ -1139,11 +1327,16 @@ async function fetchSalesTeamBillingBacklog(
       baselineDate,
       reportStart,
       reportEnd,
+      oldOrderThresholdDays: OLD_BILLING_ORDER_AGE_DAYS,
       bySalesperson: [],
       totals: {
         totalConfirmedSos: 0,
         lacksInvoiceCount: 0,
         lacksPaymentCount: 0,
+        unpaidCount: 0,
+        oldUnpaidCount: 0,
+        partialPaymentCount: 0,
+        oldPartialPaymentCount: 0,
         totalBacklogCount: 0,
         withPendingActivityCount: 0,
         totalOutstandingAmount: 0,
@@ -1156,15 +1349,16 @@ async function fetchSalesTeamBillingBacklog(
 
 export function buildWeeklySalesBillingBacklogPoint(backlog: SalesTeamBillingBacklogReport | undefined | null): string {
   if (!backlog || backlog.fetchError) {
-    return 'Sharon & Candy uninvoiced/unpaid Sales Orders could not be refreshed from Odoo for this period.';
+    return 'Sharon & Candy uninvoiced, unpaid, and partially paid Sales Orders could not be refreshed from Odoo for this period.';
   }
   if (backlog.totals.totalBacklogCount === 0) {
-    return `Sharon & Candy Sales Orders (since ${backlog.baselineDate}): 0 confirmed SO(s) lack an invoice or registered payment.`;
+    return `Sharon & Candy Sales Orders (all-time through ${backlog.reportEnd}): 0 confirmed SO(s) lack an invoice or full payment.`;
   }
+  const threshold = backlog.oldOrderThresholdDays || OLD_BILLING_ORDER_AGE_DAYS;
   const perPerson = backlog.bySalesperson
-    .map((p) => `${p.name}: ${p.totalBacklogCount} (${p.lacksInvoiceCount} no invoice, ${p.lacksPaymentCount} unpaid, ${p.withPendingActivityCount} w/ undone activity)`)
+    .map((p) => `${p.name}: ${p.totalBacklogCount} (${p.lacksInvoiceCount} no invoice, ${p.unpaidCount} unpaid [${p.oldUnpaidCount} old], ${p.partialPaymentCount} partial [${p.oldPartialPaymentCount} old], ${p.withPendingActivityCount} w/ undone activity)`)
     .join('; ');
-  return `Sharon & Candy uninvoiced/unpaid Sales Orders (since ${backlog.baselineDate}): ${backlog.totals.totalBacklogCount} SO(s) still lack an invoice or registered payment (${backlog.totals.lacksInvoiceCount} no invoice, ${backlog.totals.lacksPaymentCount} unpaid/partial; ${backlog.totals.withPendingActivityCount} with undone Odoo activity) — ${perPerson}.`;
+  return `Sharon & Candy open Sales Orders (all-time through ${backlog.reportEnd}): ${backlog.totals.totalBacklogCount} order(s) need billing/payment follow-up (${backlog.totals.lacksInvoiceCount} no invoice, ${backlog.totals.unpaidCount} unpaid [${backlog.totals.oldUnpaidCount} old >=${threshold}d], ${backlog.totals.partialPaymentCount} partially paid [${backlog.totals.oldPartialPaymentCount} old >=${threshold}d]; ${backlog.totals.withPendingActivityCount} with undone Odoo activity) — ${perPerson}.`;
 }
 
 // ─── Work Orders Started / Finished Before Board Logs ────────────────
@@ -3122,13 +3316,14 @@ export async function renderWeeklyShopFloorReportPdf(
     );
   }
 
-  // ── 10. Sharon & Candy — Uninvoiced & Unpaid Sales Orders (Prioritizing Undone Activities) ──
+  // ── 10. Sharon & Candy — Uninvoiced, Unpaid & Old Partially Paid Sales Orders ──
   const salesBillingBacklog = report.salesBillingBacklog;
   if (salesBillingBacklog) {
+    const oldDays = salesBillingBacklog.oldOrderThresholdDays || OLD_BILLING_ORDER_AGE_DAYS;
     ensureSpace(165);
     section(
-      'Sharon & Candy — Uninvoiced & unpaid Sales Orders',
-      `Confirmed Sales Orders since ${salesBillingBacklog.baselineDate} through ${salesBillingBacklog.reportEnd} that still lack a posted customer invoice or a fully registered payment, highlighting orders with undone Odoo activities at the top.`,
+      'Sharon & Candy — Uninvoiced, unpaid & old partially paid orders',
+      `All-time open Sales Orders and posted customer invoices through ${salesBillingBacklog.reportEnd} that still lack an invoice, remain unpaid (including old orders >=${oldDays}d), or remain partially paid (including old partial balances >=${oldDays}d), with undone Odoo activities prioritized first.`,
     );
     if (salesBillingBacklog.fetchError) {
       document.font('Helvetica').fontSize(8.2).fillColor('#b45309').text(
@@ -3150,13 +3345,13 @@ export async function renderWeeklyShopFloorReportPdf(
         `KES ${Math.round(Number(value || 0)).toLocaleString('en-US')}`;
 
       const scBillingCols = [
-        { label: 'SALESPERSON', x: 48, width: 118 },
-        { label: 'CONF. SOs', x: 170, width: 52, align: 'center' as const },
-        { label: 'NO INVOICE', x: 226, width: 56, align: 'center' as const },
-        { label: 'UNPAID / PARTIAL', x: 286, width: 68, align: 'center' as const },
-        { label: 'TOTAL OPEN', x: 358, width: 54, align: 'center' as const },
-        { label: 'UNDONE ACTIVITY', x: 416, width: 64, align: 'center' as const },
-        { label: 'OUTSTANDING', x: 484, width: 64, align: 'right' as const },
+        { label: 'SALESPERSON', x: 48, width: 102 },
+        { label: 'NO INVOICE', x: 152, width: 54, align: 'center' as const },
+        { label: 'UNPAID (OLD)', x: 208, width: 66, align: 'center' as const },
+        { label: 'PARTIAL (OLD)', x: 276, width: 68, align: 'center' as const },
+        { label: 'TOTAL OPEN', x: 346, width: 52, align: 'center' as const },
+        { label: 'UNDONE ACT.', x: 400, width: 58, align: 'center' as const },
+        { label: 'OUTSTANDING', x: 460, width: 88, align: 'right' as const },
       ];
       ensureSpace(26 + (salesBillingBacklog.bySalesperson.length + 1) * 26);
       tableHeader(scBillingCols);
@@ -3165,18 +3360,19 @@ export async function renderWeeklyShopFloorReportPdf(
         if (document.y < 55) tableHeader(scBillingCols);
         const y = document.y;
         document.rect(42, y, contentWidth, 25).fill(index % 2 ? '#f8fafc' : '#ffffff');
-        document.font('Helvetica-Bold').fontSize(7.3).fillColor(ink).text(person.name, 48, y + 8, { width: 118, lineBreak: false });
-        document.font('Helvetica').fontSize(7.3).fillColor(muted).text(String(person.totalConfirmedSos), 170, y + 8, { width: 52, align: 'center' });
-        document.font('Helvetica-Bold').fontSize(7.3).fillColor(person.lacksInvoiceCount > 0 ? '#dc2626' : '#16a34a')
-          .text(String(person.lacksInvoiceCount), 226, y + 8, { width: 56, align: 'center' });
-        document.font('Helvetica-Bold').fontSize(7.3).fillColor(person.lacksPaymentCount > 0 ? '#b45309' : '#16a34a')
-          .text(String(person.lacksPaymentCount), 286, y + 8, { width: 68, align: 'center' });
-        document.font('Helvetica-Bold').fontSize(7.4).fillColor(person.totalBacklogCount > 0 ? ink : '#16a34a')
-          .text(String(person.totalBacklogCount), 358, y + 8, { width: 54, align: 'center' });
-        document.font('Helvetica-Bold').fontSize(7.4).fillColor(person.withPendingActivityCount > 0 ? '#dc2626' : '#16a34a')
-          .text(String(person.withPendingActivityCount), 416, y + 8, { width: 64, align: 'center' });
+        document.font('Helvetica-Bold').fontSize(7.2).fillColor(ink).text(person.name, 48, y + 8, { width: 102, lineBreak: false });
+        document.font('Helvetica-Bold').fontSize(7.2).fillColor(person.lacksInvoiceCount > 0 ? '#dc2626' : '#16a34a')
+          .text(String(person.lacksInvoiceCount), 152, y + 8, { width: 54, align: 'center' });
+        document.font('Helvetica-Bold').fontSize(7.1).fillColor(person.unpaidCount > 0 ? '#dc2626' : '#16a34a')
+          .text(person.unpaidCount > 0 ? `${person.unpaidCount} (${person.oldUnpaidCount} old)` : '0', 208, y + 8, { width: 66, align: 'center', lineBreak: false });
+        document.font('Helvetica-Bold').fontSize(7.1).fillColor(person.partialPaymentCount > 0 ? '#b45309' : '#16a34a')
+          .text(person.partialPaymentCount > 0 ? `${person.partialPaymentCount} (${person.oldPartialPaymentCount} old)` : '0', 276, y + 8, { width: 68, align: 'center', lineBreak: false });
+        document.font('Helvetica-Bold').fontSize(7.3).fillColor(person.totalBacklogCount > 0 ? ink : '#16a34a')
+          .text(String(person.totalBacklogCount), 346, y + 8, { width: 52, align: 'center' });
+        document.font('Helvetica-Bold').fontSize(7.3).fillColor(person.withPendingActivityCount > 0 ? '#dc2626' : '#16a34a')
+          .text(String(person.withPendingActivityCount), 400, y + 8, { width: 58, align: 'center' });
         document.font('Helvetica').fontSize(7).fillColor(ink)
-          .text(formatKes(person.totalOutstandingAmount), 484, y + 8, { width: 64, align: 'right', lineBreak: false });
+          .text(formatKes(person.totalOutstandingAmount), 460, y + 8, { width: 88, align: 'right', lineBreak: false });
         document.y = y + 25;
       });
 
@@ -3185,36 +3381,37 @@ export async function renderWeeklyShopFloorReportPdf(
       const bty = document.y;
       const bTot = salesBillingBacklog.totals;
       document.rect(42, bty, contentWidth, 25).fill('#f1f5f9');
-      document.font('Helvetica-Bold').fontSize(7.3).fillColor(navy)
-        .text('Total (Sharon & Candy)', 48, bty + 8, { width: 118, lineBreak: false })
-        .text(String(bTot.totalConfirmedSos), 170, bty + 8, { width: 52, align: 'center' });
+      document.font('Helvetica-Bold').fontSize(7.2).fillColor(navy)
+        .text('Total (Sharon & Candy)', 48, bty + 8, { width: 102, lineBreak: false });
       document.fillColor(bTot.lacksInvoiceCount > 0 ? '#dc2626' : '#16a34a')
-        .text(String(bTot.lacksInvoiceCount), 226, bty + 8, { width: 56, align: 'center' });
-      document.fillColor(bTot.lacksPaymentCount > 0 ? '#b45309' : '#16a34a')
-        .text(String(bTot.lacksPaymentCount), 286, bty + 8, { width: 68, align: 'center' });
+        .text(String(bTot.lacksInvoiceCount), 152, bty + 8, { width: 54, align: 'center' });
+      document.fillColor(bTot.unpaidCount > 0 ? '#dc2626' : '#16a34a')
+        .text(bTot.unpaidCount > 0 ? `${bTot.unpaidCount} (${bTot.oldUnpaidCount} old)` : '0', 208, bty + 8, { width: 66, align: 'center', lineBreak: false });
+      document.fillColor(bTot.partialPaymentCount > 0 ? '#b45309' : '#16a34a')
+        .text(bTot.partialPaymentCount > 0 ? `${bTot.partialPaymentCount} (${bTot.oldPartialPaymentCount} old)` : '0', 276, bty + 8, { width: 68, align: 'center', lineBreak: false });
       document.fillColor(navy)
-        .text(String(bTot.totalBacklogCount), 358, bty + 8, { width: 54, align: 'center' });
+        .text(String(bTot.totalBacklogCount), 346, bty + 8, { width: 52, align: 'center' });
       document.fillColor(bTot.withPendingActivityCount > 0 ? '#dc2626' : '#16a34a')
-        .text(String(bTot.withPendingActivityCount), 416, bty + 8, { width: 64, align: 'center' });
+        .text(String(bTot.withPendingActivityCount), 400, bty + 8, { width: 58, align: 'center' });
       document.fillColor(navy).fontSize(7)
-        .text(formatKes(bTot.totalOutstandingAmount), 484, bty + 8, { width: 64, align: 'right', lineBreak: false });
+        .text(formatKes(bTot.totalOutstandingAmount), 460, bty + 8, { width: 88, align: 'right', lineBreak: false });
       document.y = bty + 30;
 
       if (!salesBillingBacklog.items.length) {
         document.font('Helvetica-Bold').fontSize(8.2).fillColor('#16a34a').text(
-          'All confirmed Sales Orders for Sharon and Candy since the reporting baseline are invoiced and paid.',
+          'All confirmed Sales Orders and invoices for Sharon and Candy are invoiced and fully paid.',
           48,
           document.y + 4,
           { width: contentWidth - 12 },
         );
         document.y += 22;
       } else {
-        const MAX_SO_BACKLOG_ROWS = 20;
+        const MAX_SO_BACKLOG_ROWS = 30;
         const displayedSos = salesBillingBacklog.items.slice(0, MAX_SO_BACKLOG_ROWS);
         const soDetailCols = [
-          { label: 'SO / CLIENT', x: 48, width: 130 },
-          { label: 'SALESPERSON', x: 182, width: 78 },
-          { label: 'DATE / BALANCE', x: 264, width: 82 },
+          { label: 'ORDER / CLIENT', x: 48, width: 128 },
+          { label: 'SALESPERSON', x: 180, width: 74 },
+          { label: 'DATE (AGE) / BAL.', x: 258, width: 88 },
           { label: 'BILLING STATUS', x: 350, width: 78 },
           { label: 'UNDONE ACTIVITY', x: 432, width: 116 },
         ];
@@ -3224,21 +3421,29 @@ export async function renderWeeklyShopFloorReportPdf(
           ensureSpace(34);
           if (document.y < 55) tableHeader(soDetailCols);
           const y = document.y;
-          const rowBg = item.hasPendingActivity ? '#fff7f7' : (index % 2 ? '#f8fafc' : '#ffffff');
+          const rowBg = item.hasPendingActivity
+            ? '#fff7f7'
+            : (item.isOldOrder && item.issueType !== 'no_invoice')
+              ? '#fffbeb'
+              : (index % 2 ? '#f8fafc' : '#ffffff');
           document.rect(42, y, contentWidth, 32).fill(rowBg);
 
-          document.font('Helvetica-Bold').fontSize(6.9).fillColor(ink)
-            .text(item.soName, 48, y + 5, { width: 130, height: 10, ellipsis: true });
-          document.font('Helvetica').fontSize(6.1).fillColor(muted)
-            .text(item.clientName, 48, y + 16, { width: 130, height: 12, ellipsis: true });
+          document.font('Helvetica-Bold').fontSize(6.8).fillColor(ink)
+            .text(item.soName, 48, y + 5, { width: 128, height: 10, ellipsis: true });
+          document.font('Helvetica').fontSize(6.0).fillColor(muted)
+            .text(item.clientName, 48, y + 16, { width: 128, height: 12, ellipsis: true });
 
-          document.font('Helvetica').fontSize(6.6).fillColor(ink)
-            .text(item.salespersonName, 182, y + 9, { width: 78, height: 16, ellipsis: true });
+          document.font('Helvetica').fontSize(6.5).fillColor(ink)
+            .text(item.salespersonName, 180, y + 9, { width: 74, height: 16, ellipsis: true });
 
-          document.font('Helvetica').fontSize(6.2).fillColor(ink)
-            .text(`${item.orderDate}\n${formatKes(item.amountResidual)}`, 264, y + 5, { width: 82, height: 24, lineGap: 1 });
+          const ageTag = item.ageDays > 0 ? ` (${item.ageDays}d)` : '';
+          document.font('Helvetica').fontSize(6.1).fillColor(item.isOldOrder ? '#b45309' : ink)
+            .text(`${item.orderDate}${ageTag}\n${formatKes(item.amountResidual)}`, 258, y + 5, { width: 88, height: 24, lineGap: 1 });
 
-          document.font('Helvetica-Bold').fontSize(6.4).fillColor(item.issueType === 'no_invoice' ? '#dc2626' : '#b45309')
+          const statusColor = item.issueType === 'partial_payment'
+            ? '#b45309'
+            : '#dc2626';
+          document.font('Helvetica-Bold').fontSize(6.3).fillColor(statusColor)
             .text(item.issueLabel, 350, y + 9, { width: 78, height: 16, ellipsis: true });
 
           if (item.hasPendingActivity) {
@@ -3249,7 +3454,7 @@ export async function renderWeeklyShopFloorReportPdf(
               .text(`${item.pendingActivitySummary || 'Pending activity'}\n${deadlineNote}`, 432, y + 5, { width: 116, height: 24, lineGap: 1, ellipsis: true });
           } else {
             document.font('Helvetica').fontSize(6.2).fillColor(muted)
-              .text('None logged', 432, y + 9, { width: 116, lineBreak: false });
+              .text(item.isOldOrder ? 'Needs follow-up' : 'None logged', 432, y + 9, { width: 116, lineBreak: false });
           }
 
           document.y = y + 32;
@@ -3258,7 +3463,7 @@ export async function renderWeeklyShopFloorReportPdf(
         if (salesBillingBacklog.items.length > MAX_SO_BACKLOG_ROWS) {
           document.moveDown(0.25);
           document.font('Helvetica').fontSize(7.1).fillColor(muted).text(
-            `Showing ${MAX_SO_BACKLOG_ROWS} highest-priority Sales Orders out of ${salesBillingBacklog.items.length} total (undone-activity orders listed first).`,
+            `Showing ${MAX_SO_BACKLOG_ROWS} highest-priority orders out of ${salesBillingBacklog.items.length} total (undone-activity orders first, then oldest unpaid & old partially paid orders >=${oldDays}d).`,
             42,
             document.y,
             { width: contentWidth },
@@ -3364,7 +3569,7 @@ export interface CachedWeeklyPdfData {
 }
 
 export function getWeeklyReportCacheKey(start: string, end: string): string {
-  return `shop-floor:weekly-report-pdf:v7:${start}:${end}`;
+  return `shop-floor:weekly-report-pdf:v8:${start}:${end}`;
 }
 
 export async function getOrBuildWeeklyShopFloorReportPdf(

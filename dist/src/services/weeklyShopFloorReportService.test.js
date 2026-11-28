@@ -422,9 +422,9 @@ const weeklyShopFloorReportService_1 = require("./weeklyShopFloorReportService")
         strict_1.default.match(receiptSummary, /29 purchased-board receipt\(s\) need validation; 77 of 141 eligible MO\(s\) created in the period were completed by 2026-11-28 \(55%\)\./);
         strict_1.default.match(receiptSummary, /Reason:.*board intake logs automatically validate purchased-board receipts/i);
         strict_1.default.match(receiptSummary, /assistants\/helpers/i);
-        strict_1.default.equal((0, weeklyShopFloorReportService_1.getWeeklyReportCacheKey)('2026-11-18', '2026-11-24'), 'shop-floor:weekly-report-pdf:v7:2026-11-18:2026-11-24');
+        strict_1.default.equal((0, weeklyShopFloorReportService_1.getWeeklyReportCacheKey)('2026-11-18', '2026-11-24'), 'shop-floor:weekly-report-pdf:v8:2026-11-18:2026-11-24');
     });
-    await t.test('summarizeSalesOrdersBillingBacklog counts Sharon & Candy SOs lacking invoice or payment and prioritizes undone activities', () => {
+    await t.test('summarizeSalesOrdersBillingBacklog counts Sharon & Candy uninvoiced, old unpaid, and old partially paid orders and prioritizes undone activities', () => {
         const backlog = (0, weeklyShopFloorReportService_1.summarizeSalesOrdersBillingBacklog)({
             baselineDate: '2026-07-25',
             reportStart: '2026-11-22',
@@ -436,43 +436,50 @@ const weeklyShopFloorReportService_1 = require("./weeklyShopFloorReportService")
             saleOrders: [
                 // Candy: no invoice + undone overdue activity
                 { id: 1, name: 'S04010', partner_id: [101, 'Client A'], user_id: [13, 'Candy Venesa'], date_order: '2026-11-24 08:00:00', amount_total: 15000, invoice_status: 'to invoice', invoice_ids: [], activity_ids: [501] },
-                // Candy: no invoice, no activity
+                // Candy: no invoice, recent, no activity
                 { id: 2, name: 'S04018', partner_id: [102, 'Client B'], user_id: [13, 'Candy Venesa'], date_order: '2026-11-27 11:20:00', amount_total: 560, invoice_status: 'to invoice', invoice_ids: [], activity_ids: [] },
                 // Candy: paid invoice -> must NOT be in backlog
                 { id: 3, name: 'S04019', partner_id: [103, 'Client C'], user_id: [13, 'Candy Venesa'], date_order: '2026-11-27 09:50:00', amount_total: 9040, invoice_status: 'invoiced', invoice_ids: [901], activity_ids: [] },
-                // Sharon: partial payment + open activity on linked invoice
+                // Sharon: recent partial payment + open activity on linked invoice
                 { id: 4, name: 'S04023', partner_id: [104, 'Client D'], user_id: [2, 'Sharon Araka'], date_order: '2026-11-28 07:32:00', amount_total: 84000, invoice_status: 'invoiced', invoice_ids: [902], activity_ids: [] },
                 // VA/ Urban Vibe 2 SO -> excluded
                 { id: 5, name: 'VA/S0001', partner_id: [105, 'Client E'], user_id: [13, 'Candy Venesa'], date_order: '2026-11-27 08:00:00', amount_total: 5000, invoice_status: 'to invoice', invoice_ids: [], activity_ids: [] },
             ],
             invoices: [
                 { id: 901, state: 'posted', move_type: 'out_invoice', payment_state: 'paid', amount_residual: 0, amount_total: 9040, activity_ids: [] },
-                { id: 902, state: 'posted', move_type: 'out_invoice', payment_state: 'partial', amount_residual: 10670, amount_total: 84000, activity_ids: [502] },
+                { id: 902, name: 'INV/2026/01784', invoice_origin: 'S04023', invoice_user_id: [2, 'Sharon Araka'], invoice_date: '2026-11-28', state: 'posted', move_type: 'out_invoice', payment_state: 'partial', amount_residual: 10670, amount_total: 84000, activity_ids: [502] },
+                // Sharon: OLD unpaid invoice from 2025 (before baselineDate, standalone in account.move)
+                { id: 903, name: 'INV/2025/00114', invoice_origin: 'S00140', invoice_user_id: [2, 'Sharon Araka'], partner_id: [201, 'Old Unpaid Client'], invoice_date: '2025-10-09', state: 'posted', move_type: 'out_invoice', payment_state: 'not_paid', amount_residual: 5380, amount_total: 5380, activity_ids: [] },
+                // Candy: OLD partially paid invoice (>14d old)
+                { id: 904, name: 'INV/2026/01397', invoice_origin: 'S03486', invoice_user_id: [13, 'Candy Venesa'], partner_id: [202, 'Old Partial Client'], invoice_date: '2026-10-02', state: 'posted', move_type: 'out_invoice', payment_state: 'partial', amount_residual: 11100, amount_total: 134140, activity_ids: [] },
             ],
             activities: [
                 { id: 501, summary: 'CREATE CUSTOMER INVOICE & REGISTER PAYMENT', activity_type_id: [1, 'Email'], date_deadline: '2026-11-27', state: 'overdue' },
                 { id: 502, summary: 'Follow up balance payment', activity_type_id: [4, 'To-Do'], date_deadline: '2026-11-28', state: 'today' },
             ],
         });
-        strict_1.default.equal(backlog.totals.totalConfirmedSos, 4);
         strict_1.default.equal(backlog.totals.lacksInvoiceCount, 2);
-        strict_1.default.equal(backlog.totals.lacksPaymentCount, 1);
-        strict_1.default.equal(backlog.totals.totalBacklogCount, 3);
+        strict_1.default.equal(backlog.totals.unpaidCount, 1);
+        strict_1.default.equal(backlog.totals.oldUnpaidCount, 1);
+        strict_1.default.equal(backlog.totals.partialPaymentCount, 2);
+        strict_1.default.equal(backlog.totals.oldPartialPaymentCount, 1);
+        strict_1.default.equal(backlog.totals.totalBacklogCount, 5);
         strict_1.default.equal(backlog.totals.withPendingActivityCount, 2);
-        strict_1.default.equal(backlog.totals.totalOutstandingAmount, 15000 + 560 + 10670);
-        // Undone-activity items MUST be sorted ahead of non-activity items
+        strict_1.default.equal(backlog.totals.totalOutstandingAmount, 15000 + 560 + 10670 + 5380 + 11100);
+        // Order priority: 1) undone activities, 2) old unpaid/old partial (oldest first), 3) recent
         strict_1.default.equal(backlog.items[0].soName, 'S04010');
         strict_1.default.equal(backlog.items[0].hasPendingActivity, true);
-        strict_1.default.equal(backlog.items[0].isActivityOverdue, true);
         strict_1.default.equal(backlog.items[1].soName, 'S04023');
         strict_1.default.equal(backlog.items[1].hasPendingActivity, true);
-        strict_1.default.equal(backlog.items[1].issueLabel, 'Partial Payment');
-        strict_1.default.equal(backlog.items[2].soName, 'S04018');
-        strict_1.default.equal(backlog.items[2].hasPendingActivity, false);
+        strict_1.default.match(backlog.items[2].soName, /S00140/);
+        strict_1.default.equal(backlog.items[2].issueLabel, 'Old Unpaid');
+        strict_1.default.equal(backlog.items[2].isOldOrder, true);
+        strict_1.default.match(backlog.items[3].soName, /S03486/);
+        strict_1.default.equal(backlog.items[3].issueLabel, 'Old Partial Paid');
+        strict_1.default.equal(backlog.items[3].isOldOrder, true);
+        strict_1.default.equal(backlog.items[4].soName, 'S04018');
         const summaryBullet = (0, weeklyShopFloorReportService_1.buildWeeklySalesBillingBacklogPoint)(backlog);
-        strict_1.default.match(summaryBullet, /3 SO\(s\) still lack an invoice or registered payment \(2 no invoice, 1 unpaid\/partial; 2 with undone Odoo activity\)/);
-        strict_1.default.match(summaryBullet, /Candy Venesa: 2 \(2 no invoice, 0 unpaid, 1 w\/ undone activity\)/);
-        strict_1.default.match(summaryBullet, /Sharon Araka: 1 \(0 no invoice, 1 unpaid, 1 w\/ undone activity\)/);
+        strict_1.default.match(summaryBullet, /5 order\(s\) need billing\/payment follow-up \(2 no invoice, 1 unpaid \[1 old >=14d\], 2 partially paid \[1 old >=14d\]; 2 with undone Odoo activity\)/);
     });
     await t.test('overtime summary counts distinct overtimes covered by the production team instead of inflated hours/reminders', () => {
         const sampleAttendance = [
