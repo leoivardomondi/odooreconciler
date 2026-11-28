@@ -39,6 +39,7 @@ export const PO_JOB_SUMMARY_DISCREPANCY_ACTIVITY_SUMMARY = 'PO PROCUREMENT MISMA
 export const PO_JOB_SUMMARY_MISSING_ACTIVITY_SUMMARY = 'AWAIT JOB SUMMARY ATTACHMENT BEFORE APPROVING PO';
 export const DEFAULT_CHARLES_EMAIL = 'charles@urbanvibeinteriordesign.co.ke';
 export const CHARLES_WAIT_EMAIL_LOG_MESSAGE = 'Emailed Charles to wait for Job Summary on confirmed PO';
+export const CHARLES_FOLLOWUP_EMAIL_LOG_MESSAGE = 'Emailed Charles with Job Summary audit outcome after waiting';
 export const IMMEDIATE_PO_CONFIRMATION_WINDOW_MINUTES = 30;
 
 export type PoAuditTriggerSource = 'po_webhook' | 'background_sweep' | 'so_job_summary' | 'manual';
@@ -86,6 +87,7 @@ export function isImmediatePoConfirmation(
 }
 
 const emailedCharlesPoKeys = new Set<string>();
+const emailedCharlesFollowUpPoKeys = new Set<string>();
 const auditedConfirmedPoWriteDates = new Map<number, string>();
 let lastConfirmedPoSweepMs = 0;
 let initialConfirmedPoSweepDone = false;
@@ -96,6 +98,7 @@ const CONFIRMED_PO_INITIAL_LOOKBACK_HOURS = 24 * 7;
 
 export function resetCharlesAwaitJobSummaryEmailCache() {
   emailedCharlesPoKeys.clear();
+  emailedCharlesFollowUpPoKeys.clear();
 }
 
 export function resetConfirmedPoAuditSweepState() {
@@ -222,6 +225,155 @@ async function sendCharlesAwaitJobSummaryEmail(params: {
   }
 }
 
+async function hasCharlesReceivedFollowUpForPo(
+  poId: number,
+  soId: number,
+  outcome: 'verified_sufficient' | 'shortfall_alert',
+): Promise<boolean> {
+  const key = `${soId}:${poId}:${outcome}`;
+  if (emailedCharlesFollowUpPoKeys.has(key)) {
+    return true;
+  }
+  try {
+    const row = await queryOne<{ id: string }>(
+      `SELECT id FROM logs WHERE message = ? AND context_json LIKE ? AND context_json LIKE ? AND context_json LIKE ? LIMIT 1`,
+      [CHARLES_FOLLOWUP_EMAIL_LOG_MESSAGE, `%"poId":${poId}%`, `%"soId":${soId}%`, `%"outcome":"${outcome}"%`],
+    );
+    if (row?.id) {
+      emailedCharlesFollowUpPoKeys.add(key);
+      return true;
+    }
+  } catch {
+    // Non-blocking if DB unavailable
+  }
+  return false;
+}
+
+/**
+ * Non-blocking follow-up email to Charles once the Job Summary PDF is uploaded and audited,
+ * sent ONLY for POs where Charles was previously emailed to wait.
+ */
+async function sendCharlesAuditOutcomeFollowUpEmail(params: {
+  poId: number;
+  poName: string;
+  soId: number;
+  soName: string;
+  clientName: string;
+  outcome: 'verified_sufficient' | 'shortfall_alert';
+  verifiedItems: string[];
+  shortfalls: string[];
+  charlesUser: OdooUserStakeholder | null;
+  emailSender?: CharlesAwaitEmailSender;
+}): Promise<{ sent: boolean; reason: 'sent' | 'not_waiting' | 'already_sent' | 'failed'; recipient: string }> {
+  const candidateLogin = String(params.charlesUser?.login || '').trim();
+  const recipient = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidateLogin)
+    ? candidateLogin.toLowerCase()
+    : DEFAULT_CHARLES_EMAIL;
+
+  // Only send follow-up if Charles was previously emailed to wait for this PO
+  const wasWaiting = await hasCharlesBeenEmailedForPo(params.poId, params.soId);
+  if (!wasWaiting) {
+    return { sent: false, reason: 'not_waiting', recipient };
+  }
+
+  const alreadySent = await hasCharlesReceivedFollowUpForPo(params.poId, params.soId, params.outcome);
+  if (alreadySent) {
+    return { sent: false, reason: 'already_sent', recipient };
+  }
+
+  const isMatch = params.outcome === 'verified_sufficient';
+  const subject = isMatch
+    ? `Job Summary Verified — OK to Approve ${params.poName} (${params.soName})`
+    : `Job Summary Uploaded — MISMATCH on ${params.poName} (${params.soName}) — Hold Approval`;
+
+  const bulletItems = isMatch ? params.verifiedItems : params.shortfalls;
+  const text = isMatch
+    ? [
+        `Hello Charles,`,
+        ``,
+        `The Job Summary PDF has now been uploaded to Sales Order ${params.soName}${params.clientName ? ` (${params.clientName})` : ''}.`,
+        `Purchase Order ${params.poName} MATCHES the Job Summary requirements — you may proceed with approval/release.`,
+        ``,
+        ...(bulletItems.length ? ['Verified items:', ...bulletItems.map((i) => `- ${i}`)] : []),
+      ].join('\n')
+    : [
+        `Hello Charles,`,
+        ``,
+        `The Job Summary PDF has now been uploaded to Sales Order ${params.soName}${params.clientName ? ` (${params.clientName})` : ''},`,
+        `however a PROCUREMENT MISMATCH was detected against Purchase Order ${params.poName}.`,
+        `Please continue holding approval until the Buyer clarifies or corrects the discrepancy:`,
+        ``,
+        ...bulletItems.map((i) => `- ${i}`),
+      ].join('\n');
+
+  const html = isMatch
+    ? `
+      <div style="font-family:Arial,sans-serif;color:#0f172a;max-width:620px;line-height:1.55;">
+        <h2 style="margin:0 0 10px;color:#059669;">&#9989; Job Summary Verified — OK to Approve PO</h2>
+        <p style="margin:0 0 12px;">Hello Charles,</p>
+        <p style="margin:0 0 12px;">
+          The Job Summary PDF has been uploaded to Sales Order <strong>${params.soName}</strong>${params.clientName ? ` (${params.clientName})` : ''},
+          and Purchase Order <strong>${params.poName}</strong> <strong>matches</strong> all board and edging requirements.
+        </p>
+        ${bulletItems.length ? `<ul style="margin:0 0 12px;padding-left:20px;">${bulletItems.map((i) => `<li>${i}</li>`).join('')}</ul>` : ''}
+        <div style="padding:10px 14px;background:#ecfdf5;border:1px solid #34d399;border-left:5px solid #059669;border-radius:4px;">
+          <strong>Status:</strong> Cleared — you may proceed with approving/releasing <strong>${params.poName}</strong>.
+        </div>
+      </div>
+    `
+    : `
+      <div style="font-family:Arial,sans-serif;color:#0f172a;max-width:620px;line-height:1.55;">
+        <h2 style="margin:0 0 10px;color:#dc2626;">&#9888;&#65039; Job Summary Uploaded — Mismatch Detected on PO</h2>
+        <p style="margin:0 0 12px;">Hello Charles,</p>
+        <p style="margin:0 0 12px;">
+          The Job Summary PDF has been uploaded to Sales Order <strong>${params.soName}</strong>${params.clientName ? ` (${params.clientName})` : ''},
+          but discrepancies were detected against Purchase Order <strong>${params.poName}</strong>:
+        </p>
+        <ul style="margin:0 0 12px;padding-left:20px;color:#991b1b;">${bulletItems.map((i) => `<li>${i}</li>`).join('')}</ul>
+        <div style="padding:10px 14px;background:#fef2f2;border:1px solid #f87171;border-left:5px solid #dc2626;border-radius:4px;">
+          <strong>Action Required:</strong> Please keep holding <strong>${params.poName}</strong> until the Buyer clarifies or corrects the mismatch in Odoo.
+        </div>
+      </div>
+    `;
+
+  try {
+    if (params.emailSender) {
+      await params.emailSender({ to: recipient, subject, text, html });
+    } else {
+      const settings = await getSettings();
+      await sendMailWithConfig(settings.mail, {
+        to: recipient,
+        subject,
+        text,
+        html,
+      } as any);
+    }
+
+    emailedCharlesFollowUpPoKeys.add(`${params.soId}:${params.poId}:${params.outcome}`);
+    await logEvent('info', CHARLES_FOLLOWUP_EMAIL_LOG_MESSAGE, {
+      poId: params.poId,
+      poName: params.poName,
+      soId: params.soId,
+      soName: params.soName,
+      outcome: params.outcome,
+      recipient,
+    }).catch(() => undefined);
+
+    return { sent: true, reason: 'sent', recipient };
+  } catch (err) {
+    await logEvent('warn', 'Failed to send Charles Job Summary audit follow-up email', {
+      poId: params.poId,
+      poName: params.poName,
+      soId: params.soId,
+      soName: params.soName,
+      outcome: params.outcome,
+      recipient,
+      error: err instanceof Error ? err.message : String(err),
+    }).catch(() => undefined);
+    return { sent: false, reason: 'failed', recipient };
+  }
+}
+
 export interface PoJobSummaryAuditResult {
   poId: number;
   poName: string;
@@ -232,12 +384,12 @@ export interface PoJobSummaryAuditResult {
   shortfalls: string[];
   verifiedItems: string[];
   actionTaken:
-    | 'shortfall_alert'
-    | 'verified_sufficient'
-    | 'no_job_summary_found'
-    | 'no_so_origin'
-    | 'skipped_excluded_company'
-    | 'skipped_unconfirmed_po';
+  | 'shortfall_alert'
+  | 'verified_sufficient'
+  | 'no_job_summary_found'
+  | 'no_so_origin'
+  | 'skipped_excluded_company'
+  | 'skipped_unconfirmed_po';
   summary: string;
 }
 
@@ -313,11 +465,11 @@ export async function findOdooUserByTerm(client: OdooClient, term: string): Prom
     const u = users[0];
     const resolved: OdooUserStakeholder | null = u
       ? {
-          name: u.name,
-          login: u.login,
-          userId: u.id,
-          partnerId: relationId(u.partner_id),
-        }
+        name: u.name,
+        login: u.login,
+        userId: u.id,
+        partnerId: relationId(u.partner_id),
+      }
       : null;
     odooUserByTermCache.set(normalizedTerm, {
       user: resolved,
@@ -373,11 +525,11 @@ export async function resolveNotificationStakeholders(
         const soUser = users[0];
         resolvedSoUser = soUser
           ? {
-              name: soUser.name,
-              login: soUser.login,
-              userId: soUser.id,
-              partnerId: relationId(soUser.partner_id),
-            }
+            name: soUser.name,
+            login: soUser.login,
+            userId: soUser.id,
+            partnerId: relationId(soUser.partner_id),
+          }
           : null;
         odooUserByIdCache.set(soUserId, { user: resolvedSoUser, fetchedAt: Date.now() });
       }
@@ -473,10 +625,10 @@ export function comparePoLinesWithSheetMaterials(
 
   const assignedOtherPoLines = otherPoLines.length > 0
     ? assignBoardLinesToSheetMaterials(
-        otherPoLines,
-        sheetMaterials,
-        (l) => relationLabel(l.product_id as [number, string] | false | null | undefined) || l.name || '',
-      )
+      otherPoLines,
+      sheetMaterials,
+      (l) => relationLabel(l.product_id as [number, string] | false | null | undefined) || l.name || '',
+    )
     : new Map<ParsedSheetMaterial, PurchaseOrderLine[]>();
 
   const substrateLabels: Record<string, string> = {
@@ -726,6 +878,7 @@ export async function auditPurchaseOrderAgainstJobSummary(
     preloadedOtherPoLines?: PurchaseOrderLine[];
     skipWorkOrderReconciliation?: boolean;
     emailSender?: CharlesAwaitEmailSender;
+    awaitFollowUpEmail?: boolean;
     triggerSource?: PoAuditTriggerSource;
     nowMs?: number;
   },
@@ -980,15 +1133,15 @@ export async function auditPurchaseOrderAgainstJobSummary(
       // Only email Charles on immediate PO confirmation (not on old PO catch-up checks or other triggers)
       const charlesEmailResult = immediatePoConfirm
         ? await sendCharlesAwaitJobSummaryEmail({
-            poId: po.id,
-            poName: po.name,
-            soId: so.id,
-            soName: so.name,
-            clientName,
-            salespersonName,
-            charlesUser,
-            emailSender: options?.emailSender,
-          })
+          poId: po.id,
+          poName: po.name,
+          soId: so.id,
+          soName: so.name,
+          clientName,
+          salespersonName,
+          charlesUser,
+          emailSender: options?.emailSender,
+        })
         : { sent: false, reason: 'not_immediate_po_confirmation' as const, recipient: DEFAULT_CHARLES_EMAIL };
 
       // Post ONLY ONE clean "Job Summary Required for PO ..." note on the Sales Order chatter (never mirrored from PO chatter)
@@ -1215,11 +1368,11 @@ export async function auditPurchaseOrderAgainstJobSummary(
       'purchase.order',
       po.id,
       `<p><strong>⚠️ Job Summary Procurement Mismatch Alert:</strong></p>` +
-        `<p><strong>Stakeholders Alerted:</strong> ${mentionHtml}</p>` +
-        `<p>Discrepancies found between Purchase Order <strong>${po.name}</strong> and Job Summary for <strong>${so.name}</strong>:</p>` +
-        `<ul>${comparison.shortfalls.map((s) => `<li>${s}</li>`).join('')}</ul>` +
-        substrateMismatchHtml +
-        `<p><em>An activity has been created seeking written clarification or correction before approving this Purchase Order.</em></p>`,
+      `<p><strong>Stakeholders Alerted:</strong> ${mentionHtml}</p>` +
+      `<p>Discrepancies found between Purchase Order <strong>${po.name}</strong> and Job Summary for <strong>${so.name}</strong>:</p>` +
+      `<ul>${comparison.shortfalls.map((s) => `<li>${s}</li>`).join('')}</ul>` +
+      substrateMismatchHtml +
+      `<p><em>An activity has been created seeking written clarification or correction before approving this Purchase Order.</em></p>`,
       partnerIds,
       { skipSoSync: true, dedupeSnippet: 'Job Summary Procurement Mismatch Alert' },
     );
@@ -1229,9 +1382,9 @@ export async function auditPurchaseOrderAgainstJobSummary(
       'sale.order',
       so.id,
       `<p><strong>⚠️ PO Procurement Discrepancy on ${po.name}:</strong></p>` +
-        `<p>The following mismatch was flagged on confirmed Purchase Order <strong>${po.name}</strong>:</p>` +
-        `<ul>${comparison.shortfalls.map((s) => `<li>${s}</li>`).join('')}</ul>` +
-        substrateMismatchHtml,
+      `<p>The following mismatch was flagged on confirmed Purchase Order <strong>${po.name}</strong>:</p>` +
+      `<ul>${comparison.shortfalls.map((s) => `<li>${s}</li>`).join('')}</ul>` +
+      substrateMismatchHtml,
       undefined,
       { skipSoSync: true, dedupeSnippet: `PO Procurement Discrepancy on ${po.name}` },
     );
@@ -1243,6 +1396,26 @@ export async function auditPurchaseOrderAgainstJobSummary(
       soName: so.name,
       shortfalls: comparison.shortfalls,
     });
+
+    // Non-blocking follow-up email to Charles if he was previously emailed to wait (0ms added to PO matching)
+    const followUpPromise = (async () => {
+      const charlesUser = await findOdooUserByTerm(client, 'Charles').catch(() => null);
+      await sendCharlesAuditOutcomeFollowUpEmail({
+        poId: po.id,
+        poName: po.name,
+        soId: so.id,
+        soName: so.name,
+        clientName,
+        outcome: 'shortfall_alert',
+        verifiedItems: comparison.verified,
+        shortfalls: comparison.shortfalls,
+        charlesUser,
+        emailSender: options?.emailSender,
+      });
+    })().catch(() => undefined);
+    if (options?.awaitFollowUpEmail) {
+      await followUpPromise;
+    }
 
     return {
       poId: po.id,
@@ -1276,9 +1449,9 @@ export async function auditPurchaseOrderAgainstJobSummary(
       'purchase.order',
       po.id,
       `<p><strong>✅ Procurement Match Confirmed</strong></p>` +
-        `<p>Procurement quantities on Purchase Order <strong>${po.name}</strong> match the Job Summary of Sales Order <strong>${so.name}</strong>.</p>` +
-        `<p><strong>Stakeholders Notified:</strong> ${mentionHtml}</p>` +
-        `<ul>${comparison.verified.map((v) => `<li>${v}</li>`).join('')}</ul>`,
+      `<p>Procurement quantities on Purchase Order <strong>${po.name}</strong> match the Job Summary of Sales Order <strong>${so.name}</strong>.</p>` +
+      `<p><strong>Stakeholders Notified:</strong> ${mentionHtml}</p>` +
+      `<ul>${comparison.verified.map((v) => `<li>${v}</li>`).join('')}</ul>`,
       partnerIds,
       { skipSoSync: true, dedupeSnippet: 'Procurement Match Confirmed' },
     );
@@ -1299,6 +1472,26 @@ export async function auditPurchaseOrderAgainstJobSummary(
       soName: so.name,
       verifiedItems: comparison.verified,
     });
+  }
+
+  // Non-blocking follow-up email to Charles if he was previously emailed to wait (0ms added to PO matching)
+  const verifiedFollowUpPromise = (async () => {
+    const charlesUser = await findOdooUserByTerm(client, 'Charles').catch(() => null);
+    await sendCharlesAuditOutcomeFollowUpEmail({
+      poId: po.id,
+      poName: po.name,
+      soId: so.id,
+      soName: so.name,
+      clientName,
+      outcome: 'verified_sufficient',
+      verifiedItems: comparison.verified,
+      shortfalls: [],
+      charlesUser,
+      emailSender: options?.emailSender,
+    });
+  })().catch(() => undefined);
+  if (options?.awaitFollowUpEmail) {
+    await verifiedFollowUpPromise;
   }
 
   return {

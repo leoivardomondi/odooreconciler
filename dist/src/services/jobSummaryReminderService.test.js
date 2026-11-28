@@ -13,8 +13,8 @@ const jobs_1 = require("../routes/jobs");
 async function clearSyntheticCharlesEmailLogs() {
     (0, poJobSummaryAuditService_1.resetCharlesAwaitJobSummaryEmailCache)();
     await (0, db_1.execute)(`DELETE FROM logs
-     WHERE message = ?
-       AND (context_json LIKE '%"poId":801%' OR context_json LIKE '%"poId":802%' OR context_json LIKE '%"poId":1502%')`, [poJobSummaryAuditService_1.CHARLES_WAIT_EMAIL_LOG_MESSAGE]).catch(() => undefined);
+     WHERE message IN (?, ?)
+       AND (context_json LIKE '%"poId":801%' OR context_json LIKE '%"poId":802%' OR context_json LIKE '%"poId":803%' OR context_json LIKE '%"poId":1502%')`, [poJobSummaryAuditService_1.CHARLES_WAIT_EMAIL_LOG_MESSAGE, poJobSummaryAuditService_1.CHARLES_FOLLOWUP_EMAIL_LOG_MESSAGE]).catch(() => undefined);
 }
 function createStatefulMockOdooClient(options) {
     let nextActivityId = 1000;
@@ -484,5 +484,84 @@ const SAMPLE_SO = {
         strict_1.default.equal((0, jobs_1.extractOdooWebhookPoId)({ _id: 1503 }, { type: 'po' }), 1503);
         // Does not falsely treat account.move _id as a PO ID
         strict_1.default.equal((0, jobs_1.extractOdooWebhookPoId)({ _id: 9999, _model: 'account.move' }, { type: 'po' }), null);
+    });
+    await t.test('13. Charles receives follow-up email (verified or mismatch) ONLY for POs he was emailed to wait on', async () => {
+        (0, jobSummaryReminderService_1.resetMissingJobSummaryDedupeCaches)();
+        await clearSyntheticCharlesEmailLogs();
+        const sentEmails = [];
+        const emailSender = async (payload) => {
+            sentEmails.push(payload);
+        };
+        const { client, activities } = createStatefulMockOdooClient({
+            linkedPos: [
+                { id: 801, name: 'P01453', origin: 'S03950', state: 'purchase', company_id: [1, 'URBAN VIBE'], user_id: [3, 'Buyer'] },
+                { id: 802, name: 'P01454', origin: 'S03950', state: 'purchase', company_id: [1, 'URBAN VIBE'], user_id: [3, 'Buyer'] },
+                { id: 803, name: 'P01455', origin: 'S03950', state: 'purchase', company_id: [1, 'URBAN VIBE'], user_id: [3, 'Buyer'] },
+            ],
+        });
+        // Step 1: P01453 and P01454 are confirmed BEFORE Job Summary -> Charles is emailed to wait on 801 & 802 (NOT 803)
+        await (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 801, { sheetMaterials: [], items: [] }, {
+            emailSender,
+            triggerSource: 'po_webhook',
+        });
+        await (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 802, { sheetMaterials: [], items: [] }, {
+            emailSender,
+            triggerSource: 'po_webhook',
+        });
+        strict_1.default.equal(sentEmails.length, 2);
+        strict_1.default.equal(activities.length, 1);
+        // Step 2: Job Summary is now uploaded (10 White Particle 18mm sheets)
+        const parsedJs = {
+            sheetMaterials: [
+                { name: 'White Particle 18mm', sheets: 10, thickness_mm: 18 },
+            ],
+            items: [],
+        };
+        // 801 matches (10 sheets) -> Charles gets "Verified — OK to Approve" follow-up & CHARLES IS WAITING closes
+        const res801 = await (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 801, parsedJs, {
+            preloadedPoLines: [
+                { id: 1, name: 'White Particle 18mm', product_id: [101, 'White Particle 18mm'], product_qty: 10, price_unit: 0, price_subtotal: 0, price_total: 0 },
+            ],
+            preloadedOtherPoLines: [],
+            preloadedSoLines: [],
+            skipWorkOrderReconciliation: true,
+            emailSender,
+            awaitFollowUpEmail: true,
+            triggerSource: 'so_job_summary',
+        });
+        strict_1.default.equal(res801.actionTaken, 'verified_sufficient');
+        strict_1.default.equal(activities.length, 0); // CHARLES IS WAITING FOR JOB SUMMARY closed!
+        strict_1.default.equal(sentEmails.length, 3);
+        strict_1.default.match(sentEmails[2].subject, /Verified.*OK to Approve.*P01453/i);
+        // 802 mismatches (only 7 sheets vs 10 required) -> Charles gets "MISMATCH — Hold Approval" follow-up
+        const res802 = await (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 802, parsedJs, {
+            preloadedPoLines: [
+                { id: 2, name: 'White Particle 18mm', product_id: [101, 'White Particle 18mm'], product_qty: 7, price_unit: 0, price_subtotal: 0, price_total: 0 },
+            ],
+            preloadedOtherPoLines: [],
+            preloadedSoLines: [],
+            skipWorkOrderReconciliation: true,
+            emailSender,
+            awaitFollowUpEmail: true,
+            triggerSource: 'so_job_summary',
+        });
+        strict_1.default.equal(res802.actionTaken, 'shortfall_alert');
+        strict_1.default.equal(sentEmails.length, 4);
+        strict_1.default.match(sentEmails[3].subject, /MISMATCH.*P01454.*Hold Approval/i);
+        // 803 was NEVER emailed to wait -> NO follow-up email sent to Charles
+        const res803 = await (0, poJobSummaryAuditService_1.auditPurchaseOrderAgainstJobSummary)(client, 803, parsedJs, {
+            preloadedPoLines: [
+                { id: 3, name: 'White Particle 18mm', product_id: [101, 'White Particle 18mm'], product_qty: 10, price_unit: 0, price_subtotal: 0, price_total: 0 },
+            ],
+            preloadedOtherPoLines: [],
+            preloadedSoLines: [],
+            skipWorkOrderReconciliation: true,
+            emailSender,
+            awaitFollowUpEmail: true,
+            triggerSource: 'so_job_summary',
+        });
+        strict_1.default.equal(res803.actionTaken, 'verified_sufficient');
+        strict_1.default.equal(sentEmails.length, 4); // Still 4 — zero spam for 803!
+        await clearSyntheticCharlesEmailLogs();
     });
 });

@@ -28,6 +28,7 @@ const schedulerFailureAnalysisService_1 = require("../services/schedulerFailureA
 const shopFloorPendingSyncService_1 = require("../services/shopFloorPendingSyncService");
 const boardIntakeSyncService_1 = require("../services/boardIntakeSyncService");
 const stockMirrorService_1 = require("../services/stockMirrorService");
+const stockProcessingService_1 = require("../services/stockProcessingService");
 const shopFloor_1 = require("./shopFloor");
 const env_1 = require("../utils/env");
 const helpers_1 = require("../utils/helpers");
@@ -637,11 +638,11 @@ router.post('/jobs/attachment-uploaded', async (req, res) => {
                 error: reminderMessage,
             });
         }
-        // Immediately audit any linked confirmed Purchase Orders against the newly uploaded Job Summary
+        // Immediately audit any linked confirmed Purchase Orders against the newly uploaded Job Summary FIRST
         try {
             const latestExtracted = await (0, repositories_1.getLatestExtractedResultByOrderId)(targetOrderId);
             if (latestExtracted?.resultJson) {
-                await (0, poJobSummaryAuditService_1.auditLinkedPurchaseOrdersForSaleOrder)(client, targetOrderId, latestExtracted.resultJson);
+                await (0, odooClient_1.runWithOdooPriority)('high', () => (0, poJobSummaryAuditService_1.auditLinkedPurchaseOrdersForSaleOrder)(client, targetOrderId, latestExtracted.resultJson));
             }
         }
         catch (auditError) {
@@ -650,6 +651,14 @@ router.post('/jobs/attachment-uploaded', async (req, res) => {
                 error: auditError instanceof Error ? auditError.message : String(auditError),
             });
         }
+        // Fire MO component/stock reconciliation asynchronously right AFTER PO audit finishes so
+        // MO components update within seconds with 0ms added to PO matching or webhook latency.
+        void (0, stockProcessingService_1.processSaleOrderStock)(targetOrderId, { skipMultiSummaryRefetch: true }).catch((stockErr) => {
+            void (0, logService_1.logEvent)('warn', 'Odoo attachment webhook background MO stock reconciliation failed', {
+                orderId: targetOrderId,
+                error: stockErr instanceof Error ? stockErr.message : String(stockErr),
+            }).catch(() => undefined);
+        });
         writeWebhookTrace('processed', {
             ...requestContext,
             payload,

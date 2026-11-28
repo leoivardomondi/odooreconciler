@@ -51,6 +51,7 @@ import {
 import { syncPendingProcessesFromOdoo } from '../services/shopFloorPendingSyncService';
 import { cleanPreexistingMismatchChatter } from '../services/boardIntakeSyncService';
 import { refreshStockMirror } from '../services/stockMirrorService';
+import { processSaleOrderStock } from '../services/stockProcessingService';
 import {
   shopFloorCache,
   refreshSharedWorkOrders,
@@ -151,8 +152,8 @@ function getWebhookToken(req: Request): string {
 
   return String(
     req.get('x-odoo-webhook-token') ||
-      req.get('x-webhook-token') ||
-      '',
+    req.get('x-webhook-token') ||
+    '',
   ).trim();
 }
 
@@ -766,14 +767,16 @@ router.post('/jobs/attachment-uploaded', async (req, res) => {
       });
     }
 
-    // Immediately audit any linked confirmed Purchase Orders against the newly uploaded Job Summary
+    // Immediately audit any linked confirmed Purchase Orders against the newly uploaded Job Summary FIRST
     try {
       const latestExtracted = await getLatestExtractedResultByOrderId(targetOrderId);
       if (latestExtracted?.resultJson) {
-        await auditLinkedPurchaseOrdersForSaleOrder(
-          client,
-          targetOrderId,
-          latestExtracted.resultJson as ParsedJobSummaryResult,
+        await runWithOdooPriority('high', () =>
+          auditLinkedPurchaseOrdersForSaleOrder(
+            client,
+            targetOrderId,
+            latestExtracted.resultJson as ParsedJobSummaryResult,
+          ),
         );
       }
     } catch (auditError) {
@@ -782,6 +785,15 @@ router.post('/jobs/attachment-uploaded', async (req, res) => {
         error: auditError instanceof Error ? auditError.message : String(auditError),
       });
     }
+
+    // Fire MO component/stock reconciliation asynchronously right AFTER PO audit finishes so
+    // MO components update within seconds with 0ms added to PO matching or webhook latency.
+    void processSaleOrderStock(targetOrderId, { skipMultiSummaryRefetch: true }).catch((stockErr) => {
+      void logEvent('warn', 'Odoo attachment webhook background MO stock reconciliation failed', {
+        orderId: targetOrderId,
+        error: stockErr instanceof Error ? stockErr.message : String(stockErr),
+      }).catch(() => undefined);
+    });
 
     writeWebhookTrace('processed', {
       ...requestContext,
@@ -1226,10 +1238,10 @@ async function handleOdooSyncWebhook(req: Request, res: Response) {
           syncPendingProcessesFromOdoo(true),
           pickingId
             ? (async () => {
-                const settings = await getSettings();
-                const client = new OdooClient(settings.odoo);
-                await checkSaleOrderInvoicePaymentForPicking(client, pickingId);
-              })()
+              const settings = await getSettings();
+              const client = new OdooClient(settings.odoo);
+              await checkSaleOrderInvoicePaymentForPicking(client, pickingId);
+            })()
             : Promise.resolve(),
         ]);
       } else if (resolvedType === 'stock') {
