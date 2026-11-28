@@ -11,7 +11,10 @@ import {
   sortAttachmentsNewestFirst,
 } from '../utils/helpers';
 import { extractAttachmentForOrder, sendExtractedResultToOdoo } from './extractionService';
-import { closeOpenJobSummaryReminderActivities } from './jobSummaryReminderService';
+import {
+  closeOpenJobSummaryReminderActivities,
+  maybeRunDailyMissingJobSummaryReminderSweep,
+} from './jobSummaryReminderService';
 import { logEvent } from './logService';
 import { OdooClient, isOdooTrafficPaused } from './odooClient';
 import { auditLinkedPurchaseOrdersForSaleOrder } from './poJobSummaryAuditService';
@@ -356,6 +359,13 @@ export async function runJobSummaryFastWatcherPass(): Promise<{
     }
 
     const client = new OdooClient(settings.odoo);
+    // Run the once-per-day 7-day missing Job Summary catch-up sweep on the first tick at/after
+    // 16:40 EAT, completely independent of the Sales Order / PO Bill Scheduler global lock.
+    void maybeRunDailyMissingJobSummaryReminderSweep(client, {
+      filenameKeyword: settings.parser.filenameKeyword,
+      confirmedFromDate: settings.scheduler.confirmedFromDate,
+    }).catch(() => undefined);
+
     const recentAttachments = await fetchRecentJobSummaryAttachmentsFromOdoo(
       client,
       settings.parser.filenameKeyword,

@@ -21,6 +21,8 @@ import { extractAttachmentForOrder, sendExtractedResultToOdoo } from './extracti
 import {
   closeOpenJobSummaryReminderActivities,
   ensureMissingJobSummaryReminder,
+  evaluateMissingJobSummaryReminderEligibility,
+  maybeRunDailyMissingJobSummaryReminderSweep,
 } from './jobSummaryReminderService';
 import {
   fetchRecentJobSummaryAttachmentsFromOdoo,
@@ -94,9 +96,14 @@ const PO_BILL_ALLOWED_WINDOW = {
   endMinute: 24 * 60,
   label: '00:00-24:00 (24/7 All Hours)',
 };
-const JOB_SUMMARY_REMINDER_RUN_MINUTE = 16 * 60 + 40;
-const JOB_SUMMARY_REMINDER_RUN_WINDOW_MINUTES = 10;
 const ROUTINE_SALES_ORDER_CATEGORIES = new Set(['already_reconciled', 'missing_job_summary']);
+const SETTLED_MISSING_JS_REMINDER_STATUSES = new Set([
+  'created',
+  'already_exists',
+  'below_threshold',
+  'has_job_summary',
+  'closed_after_upload',
+]);
 
 type PoBillRetryClass = 'fresh' | 'transient' | 'changeable' | 'stable_skip' | 'processed' | 'exhausted';
 type SchedulerJobType = 'sales_order_processing' | 'po_bill_matching';
@@ -174,13 +181,25 @@ function getAdaptiveSalesOrderLookbackHours(routineOnlyRunStreak: number) {
   return Math.min(SO_SCHEDULER_ADAPTIVE_LOOKBACK_MAX_HOURS, adaptiveHours);
 }
 
-function isRoutineSalesOrderOutcome(outcome: unknown) {
+export function isRoutineSalesOrderOutcome(outcome: unknown) {
   if (!isRecord(outcome)) {
     return false;
   }
 
-  if (outcome.status !== 'skipped' || !ROUTINE_SALES_ORDER_CATEGORIES.has(String(outcome.category || ''))) {
+  const category = String(outcome.category || '');
+  if (outcome.status !== 'skipped' || !ROUTINE_SALES_ORDER_CATEGORIES.has(category)) {
     return false;
+  }
+
+  if (category === 'missing_job_summary') {
+    const reminderOutcome = outcome.reminderOutcome;
+    if (!isRecord(reminderOutcome)) {
+      return false;
+    }
+    // Only deprioritize missing-Job-Summary orders once the reminder check actually reached
+    // a settled outcome (created, already_exists, below_threshold, etc.). Never deprioritize
+    // orders still waiting for their confirmation grace period, outside_daily_window, or failed.
+    return SETTLED_MISSING_JS_REMINDER_STATUSES.has(String(reminderOutcome.status || ''));
   }
 
   const reminderOutcome = outcome.reminderOutcome;
@@ -624,19 +643,6 @@ function getSchedulerWindowStatus(window: {
     ...localTime,
     allowed: isMinuteWithinWindow(localTime.localMinute, window.startMinute, window.endMinute),
     allowedWindow: window.label,
-  };
-}
-
-function getJobSummaryReminderWindowStatus() {
-  const localTime = getLocalSchedulerTime();
-  const windowEndMinute = JOB_SUMMARY_REMINDER_RUN_MINUTE + JOB_SUMMARY_REMINDER_RUN_WINDOW_MINUTES;
-
-  return {
-    ...localTime,
-    allowed:
-      localTime.localMinute >= JOB_SUMMARY_REMINDER_RUN_MINUTE &&
-      localTime.localMinute < windowEndMinute,
-    allowedWindow: '16:40-16:50',
   };
 }
 
@@ -1633,15 +1639,18 @@ export async function runSchedulerCycle(
 
         if (!latestJobSummary) {
           let reminderOutcome: Record<string, unknown> | null = null;
-          const reminderWindow = getJobSummaryReminderWindowStatus();
+          const eligibility = evaluateMissingJobSummaryReminderEligibility(order, {
+            forceImmediate: trigger === 'manual',
+          });
 
-          if (trigger !== 'manual' && !reminderWindow.allowed) {
+          if (!eligibility.eligible) {
             reminderOutcome = {
-              status: 'outside_daily_window',
-              reason: `Job Summary upload reminders run at 16:40 ${reminderWindow.timeZone}.`,
-              currentLocalTime: reminderWindow.label,
-              allowedWindow: reminderWindow.allowedWindow,
-              timezone: reminderWindow.timeZone,
+              status: 'too_recent_for_reminder',
+              reason: `Waiting ${eligibility.remainingMinutes} more minute(s) after SO confirmation (${eligibility.graceMinutes}m grace window) before creating UPLOAD JOB SUMMARY activity.`,
+              orderAgeMinutes: eligibility.orderAgeMinutes,
+              graceMinutes: eligibility.graceMinutes,
+              remainingMinutes: eligibility.remainingMinutes,
+              eligibleAfterIso: eligibility.eligibleAfterIso,
             };
           } else if (missingJobSummaryCheckedOrderIds.has(order.id)) {
             reminderOutcome = {
@@ -1932,6 +1941,13 @@ export async function runSchedulerCycle(
         await wait(SO_SCHEDULER_ORDER_DELAY_MS);
       }
     }
+
+    // Reliable once-per-day 7-day catch-up sweep (at or after 16:40 EAT) so no eligible SO
+    // without a Job Summary PDF is ever missed due to batchSize caps or lock contention.
+    await maybeRunDailyMissingJobSummaryReminderSweep(client, {
+      filenameKeyword: settings.parser.filenameKeyword,
+      confirmedFromDate: settings.scheduler.confirmedFromDate,
+    }).catch(() => undefined);
 
     if (failedCount === 0) {
       await markSchedulerRunSucceeded(run.id, latestProcessedOrderDate);

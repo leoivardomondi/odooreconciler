@@ -3,14 +3,20 @@ import assert from 'node:assert/strict';
 import {
   ensureMissingJobSummaryReminder,
   closeOpenJobSummaryReminderActivities,
+  evaluateMissingJobSummaryReminderEligibility,
   postSingleMissingJobSummarySaleOrderNote,
+  resetDailyMissingJobSummarySweepState,
   resetMissingJobSummaryDedupeCaches,
+  runDailyMissingJobSummaryReminderSweep,
+  shouldRunDailyMissingJobSummarySweep,
   JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY,
+  MISSING_JOB_SUMMARY_GRACE_MINUTES,
 } from './jobSummaryReminderService';
 import {
   auditPurchaseOrderAgainstJobSummary,
   PO_JOB_SUMMARY_MISSING_ACTIVITY_SUMMARY,
 } from './poJobSummaryAuditService';
+import { isRoutineSalesOrderOutcome } from './schedulerService';
 import type { SalesOrderSummary } from '../models/types';
 
 function createStatefulMockOdooClient(options?: {
@@ -263,5 +269,180 @@ test('Missing Job Summary Reminder & Note Unification', async (t) => {
     assert.equal(closeRes.closedCount, 2);
     assert.deepEqual(closedActivityIds.sort(), [701, 702]);
     assert.equal(activities.length, 0);
+  });
+
+  await t.test('7. Confirmation grace window waits 90 minutes before creating reminder on automated passes', () => {
+    const confirmedUtc = '2026-11-28 10:00:00'; // 13:00 EAT
+    const at45Min = Date.parse('2026-11-28T10:45:00Z');
+    const at90Min = Date.parse('2026-11-28T11:30:00Z');
+
+    const tooEarly = evaluateMissingJobSummaryReminderEligibility(
+      { date_order: confirmedUtc },
+      { nowMs: at45Min },
+    );
+    assert.equal(tooEarly.eligible, false);
+    assert.equal(tooEarly.orderAgeMinutes, 45);
+    assert.equal(tooEarly.graceMinutes, MISSING_JOB_SUMMARY_GRACE_MINUTES);
+    assert.equal(tooEarly.remainingMinutes, 45);
+
+    const eligibleNow = evaluateMissingJobSummaryReminderEligibility(
+      { date_order: confirmedUtc },
+      { nowMs: at90Min },
+    );
+    assert.equal(eligibleNow.eligible, true);
+    assert.equal(eligibleNow.orderAgeMinutes, 90);
+    assert.equal(eligibleNow.remainingMinutes, 0);
+
+    const manualOverride = evaluateMissingJobSummaryReminderEligibility(
+      { date_order: confirmedUtc },
+      { nowMs: at45Min, forceImmediate: true },
+    );
+    assert.equal(manualOverride.eligible, true);
+    assert.equal(manualOverride.forcedImmediate, true);
+  });
+
+  await t.test('8. Daily catch-up sweep runs once per day at or after 16:40 EAT even if 16:40-16:50 was missed', () => {
+    assert.equal(
+      shouldRunDailyMissingJobSummarySweep({
+        localDate: '2026-11-28',
+        localMinute: 16 * 60 + 39,
+        lastSweepDate: null,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldRunDailyMissingJobSummarySweep({
+        localDate: '2026-11-28',
+        localMinute: 16 * 60 + 40,
+        lastSweepDate: null,
+      }),
+      true,
+    );
+    // Still triggers at 17:25 if 16:40-16:50 was missed due to lock contention
+    assert.equal(
+      shouldRunDailyMissingJobSummarySweep({
+        localDate: '2026-11-28',
+        localMinute: 17 * 60 + 25,
+        lastSweepDate: '2026-11-27',
+      }),
+      true,
+    );
+    // Does not re-run on the same calendar day
+    assert.equal(
+      shouldRunDailyMissingJobSummarySweep({
+        localDate: '2026-11-28',
+        localMinute: 18 * 60 + 0,
+        lastSweepDate: '2026-11-28',
+      }),
+      false,
+    );
+  });
+
+  await t.test('9. Daily 7-day sweep checks all confirmed orders without Job Summary PDF beyond grace window', async () => {
+    resetMissingJobSummaryDedupeCaches();
+    resetDailyMissingJobSummarySweepState();
+
+    const nowMs = Date.parse('2026-11-28T13:45:00Z'); // 16:45 EAT
+    const { client, activities } = createStatefulMockOdooClient({ linkedPos: [] });
+
+    const candidateOrders: SalesOrderSummary[] = [
+      // S03993: confirmed 3 days ago, NO Job Summary PDF -> MUST get activity
+      { id: 4179, name: 'S03993', state: 'sale', date_order: '2026-11-25 12:17:52', user_id: [2, 'Sharon Araka'] },
+      // S04020: confirmed 2 days ago, HAS Job Summary PDF -> skipped
+      { id: 4200, name: 'S04020', state: 'sale', date_order: '2026-11-26 09:00:00', user_id: [13, 'Candy Venesa'] },
+      // S04030: confirmed 30 min ago, NO Job Summary PDF -> still within 90m grace window
+      { id: 4210, name: 'S04030', state: 'sale', date_order: '2026-11-28 13:15:00', user_id: [13, 'Candy Venesa'] },
+    ];
+
+    const origSearchRead = client.searchReadRecords;
+    client.getConfirmedSalesOrdersSince = async () => candidateOrders;
+    client.searchReadRecords = async (model: string, opts: { domain?: unknown[] } = {}) => {
+      if (model === 'ir.attachment') {
+        return [
+          {
+            id: 9001,
+            res_id: 4200,
+            name: 'Job Summary - S04020.pdf',
+            mimetype: 'application/pdf',
+            create_date: '2026-11-26 10:00:00',
+          },
+        ];
+      }
+      return origSearchRead(model, opts);
+    };
+
+    const sweep = await runDailyMissingJobSummaryReminderSweep(client, {
+      filenameKeyword: 'Job Summary',
+      nowMs,
+      localDate: '2026-11-28',
+      skipLog: true,
+    });
+
+    assert.equal(sweep.ran, true);
+    assert.equal(sweep.scannedOrders, 3);
+    assert.equal(sweep.eligibleAgeOrders, 2);
+    assert.equal(sweep.missingJobSummaryOrders, 1);
+    assert.equal(sweep.createdCount, 1);
+    assert.deepEqual(sweep.createdOrderNames, ['S03993']);
+    assert.equal(activities.length, 1);
+    assert.equal(activities[0].res_id, 4179);
+  });
+
+  await t.test('10. isRoutineSalesOrderOutcome never deprioritizes pending or failed reminder checks', () => {
+    assert.equal(
+      isRoutineSalesOrderOutcome({
+        status: 'skipped',
+        category: 'missing_job_summary',
+        reminderOutcome: { status: 'outside_daily_window' },
+      }),
+      false,
+    );
+    assert.equal(
+      isRoutineSalesOrderOutcome({
+        status: 'skipped',
+        category: 'missing_job_summary',
+        reminderOutcome: { status: 'too_recent_for_reminder' },
+      }),
+      false,
+    );
+    assert.equal(
+      isRoutineSalesOrderOutcome({
+        status: 'skipped',
+        category: 'missing_job_summary',
+        reminderOutcome: { status: 'failed' },
+      }),
+      false,
+    );
+    assert.equal(
+      isRoutineSalesOrderOutcome({
+        status: 'skipped',
+        category: 'missing_job_summary',
+        reminderOutcome: { status: 'created' },
+      }),
+      true,
+    );
+    assert.equal(
+      isRoutineSalesOrderOutcome({
+        status: 'skipped',
+        category: 'missing_job_summary',
+        reminderOutcome: { status: 'already_exists' },
+      }),
+      true,
+    );
+    assert.equal(
+      isRoutineSalesOrderOutcome({
+        status: 'skipped',
+        category: 'missing_job_summary',
+        reminderOutcome: { status: 'below_threshold' },
+      }),
+      true,
+    );
+    assert.equal(
+      isRoutineSalesOrderOutcome({
+        status: 'skipped',
+        category: 'already_reconciled',
+      }),
+      true,
+    );
   });
 });
