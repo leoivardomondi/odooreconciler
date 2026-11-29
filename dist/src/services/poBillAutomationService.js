@@ -45,6 +45,7 @@ exports.isPurchaseOrderApprovalMessage = isPurchaseOrderApprovalMessage;
 exports.computeItemScore = computeItemScore;
 exports.buildCandidate = buildCandidate;
 exports.comparePoBillCandidates = comparePoBillCandidates;
+exports.evaluatePoBillExtractionQuality = evaluatePoBillExtractionQuality;
 exports.isReliablePoBillCandidate = isReliablePoBillCandidate;
 exports.clearDocumentPdfsCache = clearDocumentPdfsCache;
 exports.getRecentDocumentPdfs = getRecentDocumentPdfs;
@@ -957,6 +958,31 @@ function comparePoBillCandidates(left, right) {
         (left.dateDistanceDays ?? Number.POSITIVE_INFINITY) - (right.dateDistanceDays ?? Number.POSITIVE_INFINITY) ||
         (left.creationDateDistanceDays ?? Number.POSITIVE_INFINITY) - (right.creationDateDistanceDays ?? Number.POSITIVE_INFINITY) ||
         right.purchaseOrder.id - left.purchaseOrder.id;
+}
+function evaluatePoBillExtractionQuality(parsedInvoice) {
+    const hasValidInvoiceItem = parsedInvoice.items.some((item) => Boolean(item.description?.trim()) &&
+        (typeof item.amount === 'number' || (typeof item.quantity === 'number' && typeof item.unitPrice === 'number')));
+    const hasUnreliableAiOutput = parsedInvoice.logs.some((log) => /converted from markdown\/prose|malformed json|parsed from non-json ai response/i.test(log));
+    const handwritingReviewRequired = Boolean(parsedInvoice.handwriting?.reviewRequired);
+    // Invoice line items and handwriting are informational/review signals, not
+    // hard gates. Auto mode may proceed when vendor, total, date, PO state, and
+    // core match gates pass as long as AI output was not structurally malformed.
+    const passed = !hasUnreliableAiOutput;
+    const status = !passed
+        ? 'fail'
+        : !hasValidInvoiceItem || handwritingReviewRequired
+            ? 'warn'
+            : 'pass';
+    const detail = hasUnreliableAiOutput
+        ? 'AI output was malformed or converted from prose; manual review is required.'
+        : !hasValidInvoiceItem
+            ? handwritingReviewRequired
+                ? 'No invoice line items were extracted and handwriting was detected, but line items are not a blocking gate when vendor, total, date, and core match pass.'
+                : 'No invoice line items were extracted, but line items are not a blocking gate when vendor, total, date, and core match pass.'
+            : handwritingReviewRequired
+                ? 'Handwriting was detected, but the extracted line structure is usable. Auto-processing may proceed if the PO, vendor, total, date, and receipt gates pass.'
+                : 'Receipt contains at least one usable line item and extraction output is structurally reliable.';
+    return { passed, status, detail, hasValidInvoiceItem, hasUnreliableAiOutput };
 }
 function isReliablePoBillCandidate(candidate) {
     return candidate.vendorScore > 0 &&
@@ -3430,23 +3456,10 @@ async function runPoBillAutomationInternal(client, input) {
             ? `Invoice total was not readable. PO total is ${(combinedTotal ?? purchaseOrder.amount_total) ?? 'unknown'}.`
             : `Invoice total ${parsedInvoice.grandTotal} compared with PO total ${(combinedTotal ?? purchaseOrder.amount_total) ?? 'unknown'}.`);
     const itemCountMatches = parsedInvoice.itemCount === 0 ? false : parsedInvoice.itemCount === poLines.length;
-    const hasValidInvoiceItem = parsedInvoice.items.some((item) => Boolean(item.description?.trim()) &&
-        (typeof item.amount === 'number' || (typeof item.quantity === 'number' && typeof item.unitPrice === 'number')));
-    const hasUnreliableAiOutput = parsedInvoice.logs.some((log) => /converted from markdown\/prose|malformed json|parsed from non-json ai response/i.test(log));
-    const handwritingReviewRequired = Boolean(parsedInvoice.handwriting?.reviewRequired);
-    // Handwriting is a review signal, not an automatic stop. If the extracted
-    // line structure is usable and the independent PO/vendor/total/receipt
-    // gates pass, a handwritten invoice may proceed in auto mode.
-    const extractionQualityPassed = hasValidInvoiceItem && !hasUnreliableAiOutput;
-    const extractionQualityStatus = extractionQualityPassed && handwritingReviewRequired ? 'warn' : extractionQualityPassed ? 'pass' : 'fail';
-    addCheck(checks, 'Extraction Quality', extractionQualityStatus, extractionQualityPassed
-        ? handwritingReviewRequired
-            ? `Handwriting was detected, but the extracted line structure is usable. Auto-processing may proceed if the PO, vendor, total, date, and receipt gates pass.`
-            : 'Receipt contains at least one usable line item and AI output is structurally reliable.'
-        : hasUnreliableAiOutput
-            ? 'AI output was malformed or converted from prose; manual review is required.'
-            : 'No usable invoice line item was extracted; manual review is required.');
-    addCheck(checks, 'Item Count', itemCountMatches ? 'pass' : parsedInvoice.itemCount === 0 ? 'warn' : 'fail', `Invoice has ${parsedInvoice.itemCount} readable item(s); PO has ${poLines.length} item(s).`);
+    const extractionQuality = evaluatePoBillExtractionQuality(parsedInvoice);
+    const extractionQualityPassed = extractionQuality.passed;
+    addCheck(checks, 'Extraction Quality', extractionQuality.status, extractionQuality.detail);
+    addCheck(checks, 'Item Count', itemCountMatches ? 'pass' : 'warn', `Invoice has ${parsedInvoice.itemCount} readable item(s); PO has ${poLines.length} item(s).`);
     const coreMatchScore = bestCandidate
         ? bestCandidate.vendorScore + (combinedMatch ? 40 : bestCandidate.totalScore) + bestCandidate.dateScore + bestCandidate.receiptScore
         : (vendorMatches ? 40 : 0) + (totalMatches ? 40 : 0) + 0;

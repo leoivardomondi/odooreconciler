@@ -1238,6 +1238,42 @@ export function comparePoBillCandidates(left: PoBillAutomationCandidate, right: 
     right.purchaseOrder.id - left.purchaseOrder.id;
 }
 
+export function evaluatePoBillExtractionQuality(
+  parsedInvoice: Pick<PoBillAutomationResult['parsedInvoice'], 'items' | 'logs'> & {
+    handwriting?: { reviewRequired?: boolean } | null;
+  },
+) {
+  const hasValidInvoiceItem = parsedInvoice.items.some((item) =>
+    Boolean(item.description?.trim()) &&
+    (typeof item.amount === 'number' || (typeof item.quantity === 'number' && typeof item.unitPrice === 'number')),
+  );
+  const hasUnreliableAiOutput = parsedInvoice.logs.some((log) =>
+    /converted from markdown\/prose|malformed json|parsed from non-json ai response/i.test(log),
+  );
+  const handwritingReviewRequired = Boolean(parsedInvoice.handwriting?.reviewRequired);
+
+  // Invoice line items and handwriting are informational/review signals, not
+  // hard gates. Auto mode may proceed when vendor, total, date, PO state, and
+  // core match gates pass as long as AI output was not structurally malformed.
+  const passed = !hasUnreliableAiOutput;
+  const status: PoBillAutomationCheck['status'] = !passed
+    ? 'fail'
+    : !hasValidInvoiceItem || handwritingReviewRequired
+      ? 'warn'
+      : 'pass';
+  const detail = hasUnreliableAiOutput
+    ? 'AI output was malformed or converted from prose; manual review is required.'
+    : !hasValidInvoiceItem
+      ? handwritingReviewRequired
+        ? 'No invoice line items were extracted and handwriting was detected, but line items are not a blocking gate when vendor, total, date, and core match pass.'
+        : 'No invoice line items were extracted, but line items are not a blocking gate when vendor, total, date, and core match pass.'
+      : handwritingReviewRequired
+        ? 'Handwriting was detected, but the extracted line structure is usable. Auto-processing may proceed if the PO, vendor, total, date, and receipt gates pass.'
+        : 'Receipt contains at least one usable line item and extraction output is structurally reliable.';
+
+  return { passed, status, detail, hasValidInvoiceItem, hasUnreliableAiOutput };
+}
+
 export function isReliablePoBillCandidate(candidate: PoBillAutomationCandidate) {
   return candidate.vendorScore > 0 &&
     candidate.totalScore >= 40 &&
@@ -4417,35 +4453,18 @@ async function runPoBillAutomationInternal(
   );
 
   const itemCountMatches = parsedInvoice.itemCount === 0 ? false : parsedInvoice.itemCount === poLines.length;
-  const hasValidInvoiceItem = parsedInvoice.items.some((item) =>
-    Boolean(item.description?.trim()) &&
-    (typeof item.amount === 'number' || (typeof item.quantity === 'number' && typeof item.unitPrice === 'number')),
-  );
-  const hasUnreliableAiOutput = parsedInvoice.logs.some((log) =>
-    /converted from markdown\/prose|malformed json|parsed from non-json ai response/i.test(log),
-  );
-  const handwritingReviewRequired = Boolean(parsedInvoice.handwriting?.reviewRequired);
-  // Handwriting is a review signal, not an automatic stop. If the extracted
-  // line structure is usable and the independent PO/vendor/total/receipt
-  // gates pass, a handwritten invoice may proceed in auto mode.
-  const extractionQualityPassed = hasValidInvoiceItem && !hasUnreliableAiOutput;
-  const extractionQualityStatus = extractionQualityPassed && handwritingReviewRequired ? 'warn' : extractionQualityPassed ? 'pass' : 'fail';
+  const extractionQuality = evaluatePoBillExtractionQuality(parsedInvoice);
+  const extractionQualityPassed = extractionQuality.passed;
   addCheck(
     checks,
     'Extraction Quality',
-    extractionQualityStatus,
-    extractionQualityPassed
-      ? handwritingReviewRequired
-        ? `Handwriting was detected, but the extracted line structure is usable. Auto-processing may proceed if the PO, vendor, total, date, and receipt gates pass.`
-        : 'Receipt contains at least one usable line item and AI output is structurally reliable.'
-      : hasUnreliableAiOutput
-        ? 'AI output was malformed or converted from prose; manual review is required.'
-        : 'No usable invoice line item was extracted; manual review is required.',
+    extractionQuality.status,
+    extractionQuality.detail,
   );
   addCheck(
     checks,
     'Item Count',
-    itemCountMatches ? 'pass' : parsedInvoice.itemCount === 0 ? 'warn' : 'fail',
+    itemCountMatches ? 'pass' : 'warn',
     `Invoice has ${parsedInvoice.itemCount} readable item(s); PO has ${poLines.length} item(s).`,
   );
 

@@ -4,6 +4,7 @@ import { ParsedVendorInvoiceResult, PurchaseOrderLine, PurchaseOrderSummary } fr
 import {
   computeItemScore,
   comparePoBillCandidates,
+  evaluatePoBillExtractionQuality,
   findPurchaseOrderCandidatesForScheduler,
   isCompletedPoBillActivityNote,
   isPurchaseOrderApprovalMessage,
@@ -403,4 +404,27 @@ test('resolves spaced Odoo supplier TIP TOP for Tiptop Woods Co. Ltd invoice', a
   assert.equal(result.eligibleCandidates[0].vendorScore, 40);
   assert.equal(result.eligibleCandidates[0].totalScore, 40);
   assert.equal(isReliablePoBillCandidate(result.eligibleCandidates[0]), true);
+});
+
+test('does not block auto-proceed when invoice line items are missing', () => {
+  const missingItems = evaluatePoBillExtractionQuality({
+    items: [],
+    logs: ['No invoice line items were extracted.'],
+  });
+  assert.equal(missingItems.passed, true);
+  assert.equal(missingItems.status, 'warn');
+
+  const withItems = evaluatePoBillExtractionQuality({
+    items: [{ description: '18mm MDF White', quantity: 3, unitPrice: 1400, amount: 4200 }],
+    logs: [],
+  });
+  assert.equal(withItems.passed, true);
+  assert.equal(withItems.status, 'pass');
+
+  const malformedAi = evaluatePoBillExtractionQuality({
+    items: [{ description: '18mm MDF White', quantity: 3, unitPrice: 1400, amount: 4200 }],
+    logs: ['AI response contained malformed JSON and could not be trusted.'],
+  });
+  assert.equal(malformedAi.passed, false);
+  assert.equal(malformedAi.status, 'fail');
 });

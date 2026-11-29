@@ -337,3 +337,23 @@ function parsedInvoice(overrides = {}) {
     strict_1.default.equal(result.eligibleCandidates[0].totalScore, 40);
     strict_1.default.equal((0, poBillAutomationService_1.isReliablePoBillCandidate)(result.eligibleCandidates[0]), true);
 });
+(0, node_test_1.default)('does not block auto-proceed when invoice line items are missing', () => {
+    const missingItems = (0, poBillAutomationService_1.evaluatePoBillExtractionQuality)({
+        items: [],
+        logs: ['No invoice line items were extracted.'],
+    });
+    strict_1.default.equal(missingItems.passed, true);
+    strict_1.default.equal(missingItems.status, 'warn');
+    const withItems = (0, poBillAutomationService_1.evaluatePoBillExtractionQuality)({
+        items: [{ description: '18mm MDF White', quantity: 3, unitPrice: 1400, amount: 4200 }],
+        logs: [],
+    });
+    strict_1.default.equal(withItems.passed, true);
+    strict_1.default.equal(withItems.status, 'pass');
+    const malformedAi = (0, poBillAutomationService_1.evaluatePoBillExtractionQuality)({
+        items: [{ description: '18mm MDF White', quantity: 3, unitPrice: 1400, amount: 4200 }],
+        logs: ['AI response contained malformed JSON and could not be trusted.'],
+    });
+    strict_1.default.equal(malformedAi.passed, false);
+    strict_1.default.equal(malformedAi.status, 'fail');
+});
