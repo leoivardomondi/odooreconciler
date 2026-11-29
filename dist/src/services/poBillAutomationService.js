@@ -47,6 +47,7 @@ exports.buildCandidate = buildCandidate;
 exports.comparePoBillCandidates = comparePoBillCandidates;
 exports.evaluatePoBillExtractionQuality = evaluatePoBillExtractionQuality;
 exports.isReliablePoBillCandidate = isReliablePoBillCandidate;
+exports.findCombinedPurchaseOrderMatch = findCombinedPurchaseOrderMatch;
 exports.clearDocumentPdfsCache = clearDocumentPdfsCache;
 exports.getRecentDocumentPdfs = getRecentDocumentPdfs;
 exports.getRecentDocumentPdfsPage = getRecentDocumentPdfsPage;
@@ -1144,8 +1145,7 @@ function findCombinedPurchaseOrderMatch(candidates, parsedInvoice) {
             return null;
         }
         const difference = Math.abs(parsedInvoice.grandTotal - total);
-        const matched = difference <= Math.max(TOTAL_TOLERANCE, 10) ||
-            (total > 0 && difference / total <= 0.02);
+        const matched = difference <= TOTAL_TOLERANCE;
         return matched ? { purchaseOrders: orders, total, difference } : null;
     })
         .filter((group) => group !== null)
@@ -3267,13 +3267,15 @@ async function runPoBillAutomationInternal(client, input) {
             actionsPending,
         };
     }
-    const combinedMatch = !overridePurchaseOrder && !orderNumberPurchaseOrder
-        ? findCombinedPurchaseOrderMatch(candidates, parsedInvoice)
-        : null;
+    const explicitPurchaseOrder = overridePurchaseOrder || orderNumberPurchaseOrder;
     const reliableCandidate = candidates.find((candidate) => isReliablePoBillCandidate(candidate) &&
         (isConfirmedPurchaseOrderState(candidate.purchaseOrder.state) ||
             isApprovablePurchaseOrderState(candidate.purchaseOrder.state)));
-    const explicitPurchaseOrder = overridePurchaseOrder || orderNumberPurchaseOrder;
+    // Only search for a combined multi-PO match when neither an explicit PO nor a
+    // reliable single-PO match (like an exact total + vendor match) exists.
+    const combinedMatch = !explicitPurchaseOrder && !reliableCandidate
+        ? findCombinedPurchaseOrderMatch(candidates, parsedInvoice)
+        : null;
     if (!combinedMatch && !explicitPurchaseOrder && !reliableCandidate) {
         const strongestCandidate = candidates[0] || null;
         addCheck(checks, 'PO Match Score', strongestCandidate ? 'warn' : 'fail', strongestCandidate

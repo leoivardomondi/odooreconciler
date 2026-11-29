@@ -419,3 +419,33 @@ function parsedInvoice(overrides = {}) {
     const found = await (0, poBillAutomationService_1.findPurchaseOrder)(explicitCompany3Client, 'P01487');
     strict_1.default.equal(found, null);
 });
+(0, node_test_1.default)('combined PO match requires exact total tolerance and rejects loose 2% sums', () => {
+    const candidates = [
+        {
+            purchaseOrder: { id: 1456, name: 'P01456', state: 'purchase', amount_total: 55200 },
+            score: 60,
+            vendorScore: 40,
+            totalScore: 0,
+            dateScore: 12,
+            itemScore: 0,
+            receiptScore: 8,
+            reasons: [],
+        },
+        {
+            purchaseOrder: { id: 1436, name: 'P01436', state: 'purchase', amount_total: 141450 },
+            score: 60,
+            vendorScore: 40,
+            totalScore: 0,
+            dateScore: 12,
+            itemScore: 0,
+            receiptScore: 8,
+            reasons: [],
+        },
+    ];
+    // 55,200 + 141,450 = 196,650 is off by 3,450.13 from 200,100.13 and must NOT match
+    strict_1.default.equal((0, poBillAutomationService_1.findCombinedPurchaseOrderMatch)(candidates, parsedInvoice({ grandTotal: 200100.13 })), null);
+    // Exact sum within KES 1 tolerance still matches
+    const exact = (0, poBillAutomationService_1.findCombinedPurchaseOrderMatch)(candidates, parsedInvoice({ grandTotal: 196650.5 }));
+    strict_1.default.ok(exact);
+    strict_1.default.deepEqual(exact.purchaseOrders.map((po) => po.name), ['P01456', 'P01436']);
+});

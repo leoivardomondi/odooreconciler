@@ -5,6 +5,7 @@ import {
   computeItemScore,
   comparePoBillCandidates,
   evaluatePoBillExtractionQuality,
+  findCombinedPurchaseOrderMatch,
   findPurchaseOrder,
   findPurchaseOrderCandidatesForScheduler,
   isCompletedPoBillActivityNote,
@@ -497,4 +498,40 @@ test('excludes Company 3 (URBAN VIBE 2) POs from candidate matching and explicit
   };
   const found = await findPurchaseOrder(explicitCompany3Client as any, 'P01487');
   assert.equal(found, null);
+});
+
+test('combined PO match requires exact total tolerance and rejects loose 2% sums', () => {
+  const candidates = [
+    {
+      purchaseOrder: { id: 1456, name: 'P01456', state: 'purchase', amount_total: 55200 },
+      score: 60,
+      vendorScore: 40,
+      totalScore: 0,
+      dateScore: 12,
+      itemScore: 0,
+      receiptScore: 8,
+      reasons: [],
+    },
+    {
+      purchaseOrder: { id: 1436, name: 'P01436', state: 'purchase', amount_total: 141450 },
+      score: 60,
+      vendorScore: 40,
+      totalScore: 0,
+      dateScore: 12,
+      itemScore: 0,
+      receiptScore: 8,
+      reasons: [],
+    },
+  ];
+
+  // 55,200 + 141,450 = 196,650 is off by 3,450.13 from 200,100.13 and must NOT match
+  assert.equal(
+    findCombinedPurchaseOrderMatch(candidates, parsedInvoice({ grandTotal: 200100.13 })),
+    null,
+  );
+
+  // Exact sum within KES 1 tolerance still matches
+  const exact = findCombinedPurchaseOrderMatch(candidates, parsedInvoice({ grandTotal: 196650.5 }));
+  assert.ok(exact);
+  assert.deepEqual(exact.purchaseOrders.map((po) => po.name), ['P01456', 'P01436']);
 });

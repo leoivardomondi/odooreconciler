@@ -1432,7 +1432,7 @@ function sumPurchaseOrderTotals(orders: PurchaseOrderSummary[]) {
     : null;
 }
 
-function findCombinedPurchaseOrderMatch(
+export function findCombinedPurchaseOrderMatch(
   candidates: PoBillAutomationCandidate[],
   parsedInvoice: PoBillAutomationResult['parsedInvoice'],
 ) {
@@ -1473,8 +1473,7 @@ function findCombinedPurchaseOrderMatch(
       }
 
       const difference = Math.abs(parsedInvoice.grandTotal as number - total);
-      const matched = difference <= Math.max(TOTAL_TOLERANCE, 10) ||
-        (total > 0 && difference / total <= 0.02);
+      const matched = difference <= TOTAL_TOLERANCE;
       return matched ? { purchaseOrders: orders, total, difference } : null;
     })
     .filter((group): group is { purchaseOrders: PurchaseOrderSummary[]; total: number; difference: number } => group !== null)
@@ -4193,16 +4192,18 @@ async function runPoBillAutomationInternal(
     };
   }
 
-  const combinedMatch =
-    !overridePurchaseOrder && !orderNumberPurchaseOrder
-      ? findCombinedPurchaseOrderMatch(candidates, parsedInvoice)
-      : null;
+  const explicitPurchaseOrder = overridePurchaseOrder || orderNumberPurchaseOrder;
   const reliableCandidate = candidates.find((candidate) =>
     isReliablePoBillCandidate(candidate) &&
     (isConfirmedPurchaseOrderState(candidate.purchaseOrder.state) ||
       isApprovablePurchaseOrderState(candidate.purchaseOrder.state)),
   );
-  const explicitPurchaseOrder = overridePurchaseOrder || orderNumberPurchaseOrder;
+  // Only search for a combined multi-PO match when neither an explicit PO nor a
+  // reliable single-PO match (like an exact total + vendor match) exists.
+  const combinedMatch =
+    !explicitPurchaseOrder && !reliableCandidate
+      ? findCombinedPurchaseOrderMatch(candidates, parsedInvoice)
+      : null;
   if (!combinedMatch && !explicitPurchaseOrder && !reliableCandidate) {
     const strongestCandidate = candidates[0] || null;
     addCheck(
