@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeMirrorLineAmendments,
   discoverAndLogMovedCompany3EtrPos,
   isEligibleStandaloneEtrPo,
   selectPreferredMirrorPo,
@@ -255,6 +256,102 @@ test('discoverAndLogMovedCompany3EtrPos ignores Path 1 Company 3 SO/MO POs and p
 
   const bogusGone = await getCrossCompanyPoLogBySourcePoId(1487);
   assert.equal(bogusGone, null);
+});
+
+test('syncStandaloneEtrPoToCompany3 amends confirmed Company 3 mirror PO lines in place without creating a new PO', async () => {
+  assert.equal(
+    selectPreferredMirrorPo([
+      { id: 1, name: 'P01473', state: 'cancel', invoice_ids: [] },
+      { id: 2, name: 'P01487', state: 'purchase', invoice_ids: [6233] },
+    ])?.name,
+    'P01487',
+  );
+
+  const writes: Array<{ model: string; ids: number[]; vals: Record<string, unknown> }> = [];
+  let createdPoCount = 0;
+
+  const client: any = {
+    searchReadRecords: async (model: string, options: any) => {
+      const domainStr = JSON.stringify(options?.domain || []);
+      if (model === 'purchase.order' && domainStr.includes('["id","=",9010]')) {
+        return [{
+          id: 9010,
+          name: 'P09010',
+          partner_id: [44, 'TIP TOP'],
+          company_id: [1, 'URBAN VIBE INTERIOR DESIGN COMPANY LTD'],
+          date_order: '2026-11-25 09:00:00',
+          date_approve: '2026-11-25 10:00:00',
+          origin: false,
+          state: 'purchase',
+          amount_total: 10000,
+          order_line: [11, 12],
+          x_studio_selection_field_68_1k74mkea1: 'ETR',
+        }];
+      }
+      if (model === 'purchase.order' && (domainStr.includes('["origin","=","P09010"]') || domainStr.includes('["id","=",9510]'))) {
+        return [{
+          id: 9510,
+          name: 'P09510',
+          state: 'purchase',
+          partner_id: [44, 'TIP TOP'],
+          company_id: [3, 'URBAN VIBE 2'],
+          origin: 'P09010',
+          invoice_status: 'invoiced',
+          invoice_ids: [7100],
+          picking_ids: [],
+        }];
+      }
+      if (model === 'purchase.order.line' && domainStr.includes('["order_id","=",9010]')) {
+        return [
+          { id: 11, display_type: false, product_id: [101, 'Ream Paper'], name: 'Ream Paper', product_qty: 6, product_uom_id: [1, 'Units'], price_unit: 500, date_planned: '2026-11-25 09:00:00' },
+          { id: 12, display_type: false, product_id: [102, 'Wood Glue'], name: 'Wood Glue', product_qty: 2, product_uom_id: [1, 'Units'], price_unit: 3500, date_planned: '2026-11-25 09:00:00' },
+        ];
+      }
+      if (model === 'purchase.order.line' && domainStr.includes('["order_id","=",9510]')) {
+        return [
+          { id: 21, display_type: false, product_id: [101, 'Ream Paper'], name: 'Ream Paper', product_qty: 4, product_uom_id: [1, 'Units'], price_unit: 480, date_planned: '2026-11-25 09:00:00' },
+          { id: 22, display_type: false, product_id: [103, 'Old Item'], name: 'Old Item', product_qty: 1, product_uom_id: [1, 'Units'], price_unit: 1000, date_planned: '2026-11-25 09:00:00' },
+        ];
+      }
+      if (model === 'account.move') {
+        return [{ id: 7100, name: 'BILL/2026/11/0110', state: 'posted', payment_state: 'paid', amount_total: 10000, invoice_date: '2026-11-25' }];
+      }
+      return [];
+    },
+    createRecord: async (model: string) => {
+      if (model === 'purchase.order') createdPoCount += 1;
+      return 9999;
+    },
+    writeRecord: async (model: string, ids: number[], vals: Record<string, unknown>) => {
+      writes.push({ model, ids, vals });
+      return true;
+    },
+    callRecordMethod: async () => true,
+    postModelChatterMessage: async () => 1,
+  };
+
+  const plan = computeMirrorLineAmendments(
+    [
+      { id: 11, display_type: false, product_id: [101, 'Ream Paper'], name: 'Ream Paper', product_qty: 6, product_uom_id: [1, 'Units'], price_unit: 500, date_planned: '2026-11-25 09:00:00' },
+      { id: 12, display_type: false, product_id: [102, 'Wood Glue'], name: 'Wood Glue', product_qty: 2, product_uom_id: [1, 'Units'], price_unit: 3500, date_planned: '2026-11-25 09:00:00' },
+    ],
+    [
+      { id: 21, display_type: false, product_id: [101, 'Ream Paper'], name: 'Ream Paper', product_qty: 4, product_uom_id: [1, 'Units'], price_unit: 480, date_planned: '2026-11-25 09:00:00' },
+      { id: 22, display_type: false, product_id: [103, 'Old Item'], name: 'Old Item', product_qty: 1, product_uom_id: [1, 'Units'], price_unit: 1000, date_planned: '2026-11-25 09:00:00' },
+    ],
+    '2026-11-25 09:00:00',
+  );
+  assert.equal(plan.hasChanges, true);
+  assert.equal(plan.updates.length, 1);
+  assert.equal(plan.additions.length, 1);
+  assert.equal(plan.removals.length, 1);
+
+  const res = await syncStandaloneEtrPoToCompany3(client, 9010);
+  assert.equal(createdPoCount, 0);
+  assert.equal(res.targetPoName, 'P09510');
+  assert.ok(writes.some((w) => w.model === 'purchase.order.line' && w.ids[0] === 21 && w.vals.product_qty === 6 && w.vals.price_unit === 500));
+  assert.ok(writes.some((w) => w.model === 'purchase.order.line' && w.ids[0] === 22 && w.vals.product_qty === 0));
+  assert.ok(writes.some((w) => w.model === 'purchase.order' && w.ids[0] === 9510 && Array.isArray(w.vals.order_line)));
 });
 
 test('upsertCrossCompanyPoLog and getCrossCompanyPoLogs track POs with Tax Option ETR moved to Company 3', async () => {

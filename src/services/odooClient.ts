@@ -1540,10 +1540,16 @@ export class OdooClient {
     return recordId;
   }
 
-  async writeRecord(model: string, ids: number[], values: Record<string, unknown>): Promise<boolean> {
+  async writeRecord(
+    model: string,
+    ids: number[],
+    values: Record<string, unknown>,
+    context: Record<string, unknown> = {},
+  ): Promise<boolean> {
     return this.request<boolean>(model, 'write', {
       ids,
       vals: values,
+      ...(Object.keys(context).length > 0 ? { context } : {}),
     });
   }
 

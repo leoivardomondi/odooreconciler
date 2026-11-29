@@ -91,8 +91,9 @@ function hasSalesOrderOrMoOrigin(origin: string | false | null | undefined): boo
  * same Company 1 source PO: prefers confirmed/billed mirrors over stray drafts.
  */
 export function selectPreferredMirrorPo<T extends MirrorPoCandidate>(mirrors: T[]): T | null {
-  if (!mirrors.length) return null;
-  return [...mirrors].sort((left, right) => {
+  const active = mirrors.filter((mirror) => mirror.state !== 'cancel');
+  if (!active.length) return null;
+  return [...active].sort((left, right) => {
     const leftConfirmed = ['purchase', 'done'].includes(left.state) ? 1 : 0;
     const rightConfirmed = ['purchase', 'done'].includes(right.state) ? 1 : 0;
     if (rightConfirmed !== leftConfirmed) return rightConfirmed - leftConfirmed;
@@ -103,6 +104,239 @@ export function selectPreferredMirrorPo<T extends MirrorPoCandidate>(mirrors: T[
 
     return left.id - right.id;
   })[0];
+}
+
+function buildMirrorOrderLineCommands(
+  lines: SourcePoLineRecord[],
+  fallbackDateOrder: string,
+): Array<[number, number, Record<string, unknown>]> {
+  const commands: Array<[number, number, Record<string, unknown>]> = [];
+  for (const l of lines) {
+    if (l.display_type === 'line_note' || l.display_type === 'line_section') {
+      commands.push([
+        0,
+        0,
+        {
+          display_type: l.display_type,
+          name: l.name || '',
+        },
+      ]);
+      continue;
+    }
+    if (!Array.isArray(l.product_id) || !l.product_id[0]) {
+      continue;
+    }
+    commands.push([
+      0,
+      0,
+      {
+        product_id: l.product_id[0],
+        name: l.name,
+        product_qty: l.product_qty,
+        product_uom_id: l.product_uom_id ? l.product_uom_id[0] : false,
+        price_unit: l.price_unit,
+        date_planned: l.date_planned || fallbackDateOrder,
+      },
+    ]);
+  }
+  return commands;
+}
+
+export interface MirrorLineAmendmentPlan {
+  hasChanges: boolean;
+  updates: Array<{
+    targetLineId: number;
+    productName: string;
+    oldQty: number;
+    newQty: number;
+    oldPrice: number;
+    newPrice: number;
+    vals: { product_qty: number; price_unit: number; name: string };
+  }>;
+  additions: Array<{
+    productId: number;
+    productName: string;
+    qty: number;
+    price: number;
+    vals: Record<string, unknown>;
+  }>;
+  removals: Array<{
+    targetLineId: number;
+    productName: string;
+    oldQty: number;
+  }>;
+  summaryLines: string[];
+}
+
+/**
+ * Compares Company 1 source PO product lines against an existing Company 3 mirror PO's
+ * product lines to compute the exact in-place amendments (updates, additions, removals).
+ */
+export function computeMirrorLineAmendments(
+  sourceLines: SourcePoLineRecord[],
+  targetLines: SourcePoLineRecord[],
+  fallbackDateOrder: string,
+): MirrorLineAmendmentPlan {
+  const srcProducts = sourceLines.filter(
+    (l) => !l.display_type && Array.isArray(l.product_id) && Boolean(l.product_id[0]),
+  );
+  const tgtProducts = targetLines.filter(
+    (l) => !l.display_type && Array.isArray(l.product_id) && Boolean(l.product_id[0]),
+  );
+
+  const remainingTargetByProduct = new Map<number, SourcePoLineRecord[]>();
+  for (const t of tgtProducts) {
+    const pid = (t.product_id as [number, string])[0];
+    const bucket = remainingTargetByProduct.get(pid) || [];
+    bucket.push(t);
+    remainingTargetByProduct.set(pid, bucket);
+  }
+
+  const updates: MirrorLineAmendmentPlan['updates'] = [];
+  const additions: MirrorLineAmendmentPlan['additions'] = [];
+  const removals: MirrorLineAmendmentPlan['removals'] = [];
+  const summaryLines: string[] = [];
+
+  for (const src of srcProducts) {
+    const [pid, pname] = src.product_id as [number, string];
+    const bucket = remainingTargetByProduct.get(pid);
+    const matchedTarget = bucket && bucket.length > 0 ? bucket.shift()! : null;
+
+    if (matchedTarget) {
+      const qtyChanged = Math.abs((src.product_qty ?? 0) - (matchedTarget.product_qty ?? 0)) > 0.0001;
+      const priceChanged = Math.abs((src.price_unit ?? 0) - (matchedTarget.price_unit ?? 0)) > 0.005;
+      const nameChanged = String(src.name || '').trim() !== String(matchedTarget.name || '').trim();
+      if (qtyChanged || priceChanged || nameChanged) {
+        updates.push({
+          targetLineId: matchedTarget.id,
+          productName: pname || src.name,
+          oldQty: matchedTarget.product_qty ?? 0,
+          newQty: src.product_qty ?? 0,
+          oldPrice: matchedTarget.price_unit ?? 0,
+          newPrice: src.price_unit ?? 0,
+          vals: {
+            product_qty: src.product_qty,
+            price_unit: src.price_unit,
+            name: src.name,
+          },
+        });
+        summaryLines.push(
+          `Updated ${pname || src.name}: qty ${matchedTarget.product_qty} → ${src.product_qty}, price ${matchedTarget.price_unit} → ${src.price_unit}`,
+        );
+      }
+    } else {
+      additions.push({
+        productId: pid,
+        productName: pname || src.name,
+        qty: src.product_qty ?? 0,
+        price: src.price_unit ?? 0,
+        vals: {
+          product_id: pid,
+          name: src.name,
+          product_qty: src.product_qty,
+          product_uom_id: src.product_uom_id ? src.product_uom_id[0] : false,
+          price_unit: src.price_unit,
+          date_planned: src.date_planned || fallbackDateOrder,
+        },
+      });
+      summaryLines.push(`Added ${pname || src.name}: qty ${src.product_qty} @ ${src.price_unit}`);
+    }
+  }
+
+  for (const leftoverList of remainingTargetByProduct.values()) {
+    for (const leftover of leftoverList) {
+      if ((leftover.product_qty ?? 0) > 0.0001) {
+        const pname = Array.isArray(leftover.product_id) ? leftover.product_id[1] : leftover.name;
+        removals.push({
+          targetLineId: leftover.id,
+          productName: pname || leftover.name,
+          oldQty: leftover.product_qty ?? 0,
+        });
+        summaryLines.push(`Removed ${pname || leftover.name} (qty ${leftover.product_qty} → 0)`);
+      }
+    }
+  }
+
+  return {
+    hasChanges: updates.length > 0 || additions.length > 0 || removals.length > 0,
+    updates,
+    additions,
+    removals,
+    summaryLines,
+  };
+}
+
+async function syncMirrorPoLinesInPlace(
+  client: OdooClient,
+  sourcePo: SourcePoRecord,
+  targetPo: { id: number; name: string; state: string; partner_id?: [number, string] },
+): Promise<{ amended: boolean; summaryLines: string[] }> {
+  // Locked/cancelled POs cannot be edited in place
+  if (!['draft', 'sent', 'purchase'].includes(targetPo.state)) {
+    return { amended: false, summaryLines: [] };
+  }
+
+  const [sourceLines, targetLines] = await Promise.all([
+    client.searchReadRecords<SourcePoLineRecord>('purchase.order.line', {
+      domain: [['order_id', '=', sourcePo.id]],
+      fields: ['display_type', 'product_id', 'name', 'product_qty', 'product_uom_id', 'price_unit', 'tax_ids', 'date_planned'],
+      order: 'id asc',
+    }),
+    client.searchReadRecords<SourcePoLineRecord>('purchase.order.line', {
+      domain: [['order_id', '=', targetPo.id]],
+      fields: ['display_type', 'product_id', 'name', 'product_qty', 'product_uom_id', 'price_unit', 'tax_ids', 'date_planned'],
+      order: 'id asc',
+      context: COMPANY_3_CONTEXT,
+    }),
+  ]);
+
+  const plan = computeMirrorLineAmendments(sourceLines, targetLines, sourcePo.date_order);
+  const partnerChanged =
+    (targetPo.state === 'draft' || targetPo.state === 'sent') &&
+    Array.isArray(sourcePo.partner_id) &&
+    Array.isArray(targetPo.partner_id) &&
+    sourcePo.partner_id[0] !== targetPo.partner_id[0];
+
+  if (!plan.hasChanges && !partnerChanged) {
+    return { amended: false, summaryLines: [] };
+  }
+
+  if (targetPo.state === 'draft' || targetPo.state === 'sent') {
+    const updateVals: Record<string, unknown> = {
+      order_line: [[5, 0, 0], ...buildMirrorOrderLineCommands(sourceLines, sourcePo.date_order)],
+    };
+    if (partnerChanged && sourcePo.partner_id?.[0]) {
+      updateVals.partner_id = sourcePo.partner_id[0];
+    }
+    await client.writeRecord('purchase.order', [targetPo.id], updateVals, COMPANY_3_CONTEXT);
+  } else if (targetPo.state === 'purchase') {
+    for (const u of plan.updates) {
+      await client.writeRecord('purchase.order.line', [u.targetLineId], u.vals, COMPANY_3_CONTEXT);
+    }
+    for (const r of plan.removals) {
+      await client.writeRecord('purchase.order.line', [r.targetLineId], { product_qty: 0 }, COMPANY_3_CONTEXT);
+    }
+    if (plan.additions.length > 0) {
+      await client.writeRecord(
+        'purchase.order',
+        [targetPo.id],
+        { order_line: plan.additions.map((a) => [0, 0, a.vals]) },
+        COMPANY_3_CONTEXT,
+      );
+    }
+  }
+
+  const allNotes = [
+    ...(partnerChanged ? [`Vendor updated to ${sourcePo.partner_id?.[1]}`] : []),
+    ...plan.summaryLines,
+  ];
+  await client.postModelChatterMessage(
+    'purchase.order',
+    targetPo.id,
+    `✏️ <b>Cross-Company Amendment:</b> Updated ${targetPo.state === 'purchase' ? 'confirmed ' : ''}PO lines in place to match Company 1 source PO <b>${sourcePo.name}</b>:<br>• ${allNotes.join('<br>• ')}`,
+  ).catch(() => null);
+
+  return { amended: true, summaryLines: allNotes };
 }
 
 /**
@@ -196,11 +430,12 @@ async function syncStandaloneEtrPoToCompany3Internal(
     };
   }
 
-  // Check if mirror PO already exists in Company 3 (always in Company 3 context)
+  // Check if mirror PO already exists in Company 3 (always in Company 3 context, ignoring cancelled mirrors)
   const existingMirrors = await client.searchReadRecords<{
     id: number;
     name: string;
     state: string;
+    partner_id?: [number, string];
     company_id: [number, string];
     origin: string;
     invoice_status?: string | null;
@@ -210,51 +445,26 @@ async function syncStandaloneEtrPoToCompany3Internal(
     domain: [
       ['company_id', '=', URBAN_VIBE_2_COMPANY_ID],
       ['origin', '=', sourcePo.name],
+      ['state', '!=', 'cancel'],
     ],
-    fields: ['id', 'name', 'state', 'company_id', 'origin', 'invoice_status', 'invoice_ids', 'picking_ids'],
+    fields: ['id', 'name', 'state', 'partner_id', 'company_id', 'origin', 'invoice_status', 'invoice_ids', 'picking_ids'],
     limit: 20,
     order: 'id asc',
     context: COMPANY_3_CONTEXT,
   });
 
   let targetPo = selectPreferredMirrorPo(existingMirrors);
+  let amendedLinesSummary: string[] = [];
 
-  // 1. Create target PO in Company 3 if it does not exist
+  // 1. Create target PO in Company 3 if it does not exist, otherwise sync any line amendments in place
   if (!targetPo) {
     const lines = await client.searchReadRecords<SourcePoLineRecord>('purchase.order.line', {
       domain: [['order_id', '=', sourcePo.id]],
       fields: ['display_type', 'product_id', 'name', 'product_qty', 'product_uom_id', 'price_unit', 'tax_ids', 'date_planned'],
+      order: 'id asc',
     });
 
-    const createOrderLines: Array<[number, number, Record<string, unknown>]> = [];
-    for (const l of lines) {
-      if (l.display_type === 'line_note' || l.display_type === 'line_section') {
-        createOrderLines.push([
-          0,
-          0,
-          {
-            display_type: l.display_type,
-            name: l.name || '',
-          },
-        ]);
-        continue;
-      }
-      if (!Array.isArray(l.product_id) || !l.product_id[0]) {
-        continue;
-      }
-      createOrderLines.push([
-        0,
-        0,
-        {
-          product_id: l.product_id[0],
-          name: l.name,
-          product_qty: l.product_qty,
-          product_uom_id: l.product_uom_id ? l.product_uom_id[0] : false,
-          price_unit: l.price_unit,
-          date_planned: l.date_planned || sourcePo.date_order,
-        },
-      ]);
-    }
+    const createOrderLines = buildMirrorOrderLineCommands(lines, sourcePo.date_order);
 
     const newTargetPoId = await client.createRecord(
       'purchase.order',
@@ -279,6 +489,7 @@ async function syncStandaloneEtrPoToCompany3Internal(
       id: number;
       name: string;
       state: string;
+      partner_id?: [number, string];
       company_id: [number, string];
       origin: string;
       invoice_status?: string | null;
@@ -286,11 +497,14 @@ async function syncStandaloneEtrPoToCompany3Internal(
       picking_ids: number[];
     }>('purchase.order', {
       domain: [['id', '=', newTargetPoId]],
-      fields: ['id', 'name', 'state', 'company_id', 'origin', 'invoice_status', 'invoice_ids', 'picking_ids'],
+      fields: ['id', 'name', 'state', 'partner_id', 'company_id', 'origin', 'invoice_status', 'invoice_ids', 'picking_ids'],
       limit: 1,
       context: COMPANY_3_CONTEXT,
     });
     targetPo = freshTarget;
+  } else {
+    const amendment = await syncMirrorPoLinesInPlace(client, sourcePo, targetPo);
+    amendedLinesSummary = amendment.summaryLines;
   }
 
   // 2. If source PO is still draft or to approve, target PO stays in draft
@@ -420,22 +634,22 @@ async function syncStandaloneEtrPoToCompany3Internal(
   // 5. Create Vendor Bill in Company 3 only if none exists and PO is not already invoiced
   let validBills = refreshedTargetPo?.invoice_ids?.length
     ? await client.searchReadRecords<{
-        id: number;
-        name: string;
-        state: string;
-        payment_state: string;
-        amount_total: number;
-        invoice_date: string | false;
-      }>('account.move', {
-        domain: [
-          ['id', 'in', refreshedTargetPo.invoice_ids],
-          ['move_type', '=', 'in_invoice'],
-          ['state', '!=', 'cancel'],
-          ['amount_total', '>', 0],
-        ],
-        fields: ['id', 'name', 'state', 'payment_state', 'amount_total', 'invoice_date'],
-        context: COMPANY_3_CONTEXT,
-      })
+      id: number;
+      name: string;
+      state: string;
+      payment_state: string;
+      amount_total: number;
+      invoice_date: string | false;
+    }>('account.move', {
+      domain: [
+        ['id', 'in', refreshedTargetPo.invoice_ids],
+        ['move_type', '=', 'in_invoice'],
+        ['state', '!=', 'cancel'],
+        ['amount_total', '>', 0],
+      ],
+      fields: ['id', 'name', 'state', 'payment_state', 'amount_total', 'invoice_date'],
+      context: COMPANY_3_CONTEXT,
+    })
     : [];
 
   if (validBills.length === 0 && refreshedTargetPo?.invoice_status !== 'invoiced') {
@@ -454,22 +668,22 @@ async function syncStandaloneEtrPoToCompany3Internal(
 
     validBills = afterBillTarget?.invoice_ids?.length
       ? await client.searchReadRecords<{
-          id: number;
-          name: string;
-          state: string;
-          payment_state: string;
-          amount_total: number;
-          invoice_date: string | false;
-        }>('account.move', {
-          domain: [
-            ['id', 'in', afterBillTarget.invoice_ids],
-            ['move_type', '=', 'in_invoice'],
-            ['state', '!=', 'cancel'],
-            ['amount_total', '>', 0],
-          ],
-          fields: ['id', 'name', 'state', 'payment_state', 'amount_total', 'invoice_date'],
-          context: COMPANY_3_CONTEXT,
-        })
+        id: number;
+        name: string;
+        state: string;
+        payment_state: string;
+        amount_total: number;
+        invoice_date: string | false;
+      }>('account.move', {
+        domain: [
+          ['id', 'in', afterBillTarget.invoice_ids],
+          ['move_type', '=', 'in_invoice'],
+          ['state', '!=', 'cancel'],
+          ['amount_total', '>', 0],
+        ],
+        fields: ['id', 'name', 'state', 'payment_state', 'amount_total', 'invoice_date'],
+        context: COMPANY_3_CONTEXT,
+      })
       : [];
   }
 
@@ -574,7 +788,10 @@ async function syncStandaloneEtrPoToCompany3Internal(
   }
 
   const resultAction = paidBillCount > 0 ? 'approved_and_paid' : 'already_up_to_date';
-  const message = `PO ${sourcePo.name} successfully mirrored to Company 3 (${targetPo.name}). Bill: ${lastBillName || 'none'}, Paid: ${paidBillCount > 0}.`;
+  const amendmentSuffix = amendedLinesSummary.length > 0
+    ? ` Amended lines: ${amendedLinesSummary.join('; ')}.`
+    : '';
+  const message = `PO ${sourcePo.name} successfully mirrored to Company 3 (${targetPo.name}). Bill: ${lastBillName || 'none'}, Paid: ${paidBillCount > 0}.${amendmentSuffix}`;
 
   // Prevent duplicate chatter notes on the source PO
   const sourceChatterMessages = await client.searchReadRecords<{ id: number; body: string }>('mail.message', {
@@ -722,6 +939,7 @@ export async function discoverAndLogMovedCompany3EtrPos(
     domain: [
       ['company_id', '=', URBAN_VIBE_2_COMPANY_ID],
       ['origin', 'ilike', 'P'],
+      ['state', '!=', 'cancel'],
     ],
     fields: [
       'id',

@@ -1046,10 +1046,11 @@ class OdooClient {
         }
         return recordId;
     }
-    async writeRecord(model, ids, values) {
+    async writeRecord(model, ids, values, context = {}) {
         return this.request(model, 'write', {
             ids,
             vals: values,
+            ...(Object.keys(context).length > 0 ? { context } : {}),
         });
     }
     async unlinkRecords(model, ids) {
