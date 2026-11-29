@@ -39,6 +39,9 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.shouldUseAiInvoiceExtraction = shouldUseAiInvoiceExtraction;
 exports.shouldUseConfiguredAiInvoiceExtraction = shouldUseConfiguredAiInvoiceExtraction;
 exports.normalizeNvidiaApiModelId = normalizeNvidiaApiModelId;
+exports.isGeminiModelOnCooldown = isGeminiModelOnCooldown;
+exports.recordGeminiModelCooldown = recordGeminiModelCooldown;
+exports.clearGeminiModelCooldowns = clearGeminiModelCooldowns;
 exports.normalizeGeminiApiModelId = normalizeGeminiApiModelId;
 exports.buildGeminiModelTryOrder = buildGeminiModelTryOrder;
 exports.extractInvoiceWithAi = extractInvoiceWithAi;
@@ -729,7 +732,8 @@ async function callOpenAiCompatibleInvoiceAi(input) {
             visual_token_budget: 1120,
         };
     }
-    const requestTimeoutMs = input.provider === 'nvidia' ? 60000 : 45000;
+    const requestTimeoutMs = 45000;
+    const overallDeadline = Date.now() + requestTimeoutMs;
     const headers = {
         Authorization: `Bearer ${input.apiKey}`,
         'Content-Type': 'application/json',
@@ -750,7 +754,7 @@ async function callOpenAiCompatibleInvoiceAi(input) {
     let responseJson = await response.json().catch(() => null);
     // NVIDIA may accept a request asynchronously with HTTP 202. Poll the
     // documented status endpoint until the same request is fulfilled or the
-    // original Gemma timeout budget is exhausted.
+    // original timeout budget is exhausted.
     if (input.provider === 'nvidia' && response.status === 202) {
         const requestId = responseJson?.requestId || responseJson?.request_id;
         if (!requestId) {
@@ -758,15 +762,14 @@ async function callOpenAiCompatibleInvoiceAi(input) {
         }
         const statusBaseUrl = endpoint.replace(/\/chat\/completions\/?$/i, '');
         const statusEndpoint = `${statusBaseUrl}/status/${encodeURIComponent(String(requestId))}`;
-        const deadline = Date.now() + requestTimeoutMs;
-        while (Date.now() < deadline) {
+        while (Date.now() < overallDeadline) {
             await new Promise((resolve) => setTimeout(resolve, 1500));
-            const remainingMs = deadline - Date.now();
+            const remainingMs = overallDeadline - Date.now();
             if (remainingMs <= 0)
                 break;
             const statusResponse = await fetch(statusEndpoint, {
                 method: 'GET',
-                signal: AbortSignal.timeout(Math.min(30000, remainingMs)),
+                signal: AbortSignal.timeout(Math.min(20000, remainingMs)),
                 headers: {
                     Authorization: `Bearer ${input.apiKey}`,
                     Accept: 'application/json',
@@ -795,6 +798,52 @@ async function callOpenAiCompatibleInvoiceAi(input) {
     const outputText = extractChatOutputText(responseJson);
     return input.provider === 'nvidia' ? stripNvidiaControlTokens(outputText) : outputText;
 }
+const GEMINI_TOTAL_BUDGET_MS = 45_000;
+const GEMINI_PER_ATTEMPT_TIMEOUT_MS = 25_000;
+const geminiModelCooldownUntil = new Map();
+function isGeminiModelOnCooldown(model, now = Date.now()) {
+    const entry = geminiModelCooldownUntil.get(model.toLowerCase());
+    if (!entry)
+        return false;
+    if (now >= entry.until) {
+        geminiModelCooldownUntil.delete(model.toLowerCase());
+        return false;
+    }
+    return true;
+}
+function recordGeminiModelCooldown(model, status, detail = '', now = Date.now()) {
+    const key = model.toLowerCase();
+    const isDailyQuota = status === 429 &&
+        /per\s+day|daily|free_tier_requests|retry\s+in\s+\d+h/i.test(detail);
+    let durationMs = 0;
+    let reason = `HTTP ${status}`;
+    if (status === 404) {
+        durationMs = 10 * 60 * 1000;
+        reason = 'HTTP 404 (not found)';
+    }
+    else if (isDailyQuota) {
+        durationMs = 10 * 60 * 1000;
+        reason = 'HTTP 429 (daily quota exhausted)';
+    }
+    else if (status === 429) {
+        const match = detail.match(/retry\s+in\s+([\d.]+)\s*s/i);
+        const parsedSec = match?.[1] ? parseFloat(match[1]) : NaN;
+        durationMs = !Number.isNaN(parsedSec) && parsedSec > 0
+            ? Math.min(Math.max(Math.round(parsedSec * 1000), 15_000), 90_000)
+            : 45_000;
+        reason = 'HTTP 429 (rate limited)';
+    }
+    else if (status === 503 || status === 504) {
+        durationMs = 30_000;
+        reason = `HTTP ${status} (overloaded)`;
+    }
+    if (durationMs > 0) {
+        geminiModelCooldownUntil.set(key, { until: now + durationMs, reason });
+    }
+}
+function clearGeminiModelCooldowns() {
+    geminiModelCooldownUntil.clear();
+}
 function normalizeGeminiApiModelId(rawModel) {
     const trimmed = String(rawModel || '').trim().replace(/^models\//i, '');
     if (!trimmed)
@@ -813,81 +862,115 @@ async function callGeminiInvoiceAi(input) {
         throw new Error('Google Gemini API is currently disabled (DISABLE_GEMINI=true).');
     }
     const primaryModel = normalizeGeminiApiModelId(input.model);
-    const modelsToTry = buildGeminiModelTryOrder(primaryModel);
+    const allModels = buildGeminiModelTryOrder(primaryModel);
+    const modelsToTry = allModels.filter((model) => !isGeminiModelOnCooldown(model));
+    if (modelsToTry.length === 0) {
+        throw new Error(`All configured Gemini models (${allModels.join(', ')}) are currently on quota/rate-limit cooldown; skipping redundant API calls.`);
+    }
     const baseUrl = input.baseUrl.replace(/\/+$/, '') || GEMINI_BASE_URL;
+    const deadline = Date.now() + GEMINI_TOTAL_BUDGET_MS;
     let response = null;
     let responseJson = null;
-    for (const model of modelsToTry) {
+    let lastErrorMessage = '';
+    for (let modelIndex = 0; modelIndex < modelsToTry.length; modelIndex += 1) {
+        const model = modelsToTry[modelIndex];
+        const remainingBudgetMs = deadline - Date.now();
+        if (remainingBudgetMs < 3_000) {
+            lastErrorMessage = `Gemini AI extraction exhausted its ${Math.round(GEMINI_TOTAL_BUDGET_MS / 1000)}s time budget.`;
+            break;
+        }
+        const hasNextModel = modelIndex + 1 < modelsToTry.length;
         const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
+        const supportsJsonMime = !/^gemma-/i.test(model);
         let attempt = 0;
-        while (attempt <= 2) {
+        while (attempt < 2) {
+            const attemptRemainingMs = deadline - Date.now();
+            if (attemptRemainingMs < 3_000) {
+                lastErrorMessage = `Gemini AI extraction exhausted its ${Math.round(GEMINI_TOTAL_BUDGET_MS / 1000)}s time budget.`;
+                break;
+            }
             attempt += 1;
-            response = await fetch(endpoint, {
-                method: 'POST',
-                signal: AbortSignal.timeout(60000),
-                headers: {
-                    'Content-Type': 'application/json',
-                    ...(input.accessToken
-                        ? {
-                            Authorization: `Bearer ${input.accessToken}`,
-                            ...(input.projectId ? { 'x-goog-user-project': input.projectId } : {}),
-                        }
-                        : { 'X-goog-api-key': input.apiKey || '' }),
-                },
-                body: JSON.stringify({
-                    contents: [
-                        {
-                            role: 'user',
-                            parts: [
-                                { text: input.prompt },
-                                ...input.images.map((image) => ({
-                                    inline_data: {
-                                        mime_type: image.mediaType,
-                                        data: image.base64,
-                                    },
-                                })),
-                            ],
-                        },
-                    ],
-                    generationConfig: {
-                        temperature: 0,
-                        response_mime_type: 'application/json',
+            try {
+                response = await fetch(endpoint, {
+                    method: 'POST',
+                    signal: AbortSignal.timeout(Math.min(GEMINI_PER_ATTEMPT_TIMEOUT_MS, attemptRemainingMs)),
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...(input.accessToken
+                            ? {
+                                Authorization: `Bearer ${input.accessToken}`,
+                                ...(input.projectId ? { 'x-goog-user-project': input.projectId } : {}),
+                            }
+                            : { 'X-goog-api-key': input.apiKey || '' }),
                     },
-                }),
-            });
+                    body: JSON.stringify({
+                        contents: [
+                            {
+                                role: 'user',
+                                parts: [
+                                    { text: input.prompt },
+                                    ...input.images.map((image) => ({
+                                        inline_data: {
+                                            mime_type: image.mediaType,
+                                            data: image.base64,
+                                        },
+                                    })),
+                                ],
+                            },
+                        ],
+                        generationConfig: {
+                            temperature: 0,
+                            ...(supportsJsonMime ? { response_mime_type: 'application/json' } : {}),
+                        },
+                    }),
+                });
+            }
+            catch (fetchErr) {
+                response = null;
+                responseJson = null;
+                lastErrorMessage = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+                // Timeout / network failure on one model: rotate immediately if another model is available
+                if (hasNextModel) {
+                    recordGeminiModelCooldown(model, 504, lastErrorMessage);
+                    break;
+                }
+                break;
+            }
             responseJson = await response.json().catch(() => null);
             if (response.ok)
                 break;
-            if (attempt <= 2 && [429, 500, 502, 503, 504].includes(response.status)) {
-                const detail = responseJson?.error?.message || '';
-                // If this model hit its daily free-tier RPD quota, do NOT waste retries on the same model —
-                // immediately rotate to the next active Gemini model in modelsToTry (which has its own RPD bucket).
-                const isDailyQuotaExhausted = response.status === 429 &&
-                    /per\s+day|daily|free_tier_requests|retry\s+in\s+\d+h/i.test(detail);
-                if (isDailyQuotaExhausted && modelsToTry.length > 1) {
-                    break;
+            const detail = responseJson?.error?.message || '';
+            lastErrorMessage = detail || `Gemini API returned HTTP ${response.status}.`;
+            if ([404, 429, 503, 504].includes(response.status)) {
+                recordGeminiModelCooldown(model, response.status, detail);
+            }
+            // Immediately rotate to the next active model on 404/429/503/504 rather
+            // than sleeping on an overloaded or quota-exhausted model.
+            if (hasNextModel && [404, 429, 500, 502, 503, 504].includes(response.status)) {
+                break;
+            }
+            if (attempt < 2 && [500, 502, 503, 504].includes(response.status)) {
+                const backoffMs = Math.min(2500, Math.max(0, deadline - Date.now() - 4000));
+                if (backoffMs > 0) {
+                    await new Promise((resolve) => setTimeout(resolve, backoffMs));
+                    continue;
                 }
-                const match = detail.match(/retry\s+in\s+([\d.]+)\s*s/i);
-                const seconds = match?.[1] ? parseFloat(match[1]) : NaN;
-                const backoffMs = !Number.isNaN(seconds) && seconds > 0
-                    ? Math.min(Math.round(seconds * 1000), 8000)
-                    : attempt * 2500;
-                await new Promise((resolve) => setTimeout(resolve, backoffMs));
-                continue;
             }
             break;
         }
         if (response?.ok) {
             break;
         }
-        // Rotate to the next active Gemini model on 404 (not found/deprecated) or 429 (quota exhausted)
-        if ((response?.status === 404 || response?.status === 429) && modelsToTry.length > 1) {
+        // Rotate to the next active Gemini model on 404/429/500/502/503/504 or timeout
+        if (!response || [404, 429, 500, 502, 503, 504].includes(response.status)) {
             continue;
         }
         break;
     }
     if (!response || !response.ok) {
-        throw new Error(responseJson?.error?.message || `Gemini API returned HTTP ${response?.status || '#'}.`);
+        throw new Error(responseJson?.error?.message ||
+            lastErrorMessage ||
+            `Gemini API returned HTTP ${response?.status || '#'}.`);
     }
     return extractGeminiOutputText(responseJson);
 }
@@ -897,7 +980,7 @@ async function callAnthropicInvoiceAi(input) {
         : ANTHROPIC_MESSAGES_URL;
     const response = await fetch(endpoint, {
         method: 'POST',
-        signal: AbortSignal.timeout(60000),
+        signal: AbortSignal.timeout(45000),
         headers: {
             'x-api-key': input.apiKey,
             'anthropic-version': '2023-06-01',

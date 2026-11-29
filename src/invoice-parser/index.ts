@@ -218,6 +218,7 @@ export async function parseSupplierInvoice(input: ParseSupplierInvoiceInput): Pr
     let ocrText = '';
     let visionFirstAttempted = false;
     let visionFirstFailed = false;
+    let visionProviderUnavailable = false;
     let cachedRenderedPdf: Awaited<ReturnType<typeof renderPdfToImages>> | null = null;
     let rawPages: ParsedInvoice['raw']['pages'] = [
       {
@@ -301,6 +302,7 @@ export async function parseSupplierInvoice(input: ParseSupplierInvoiceInput): Pr
       }
 
       visionFirstFailed = true;
+      visionProviderUnavailable = !visionResult.extraction;
       const modelLabel = `${input.aiConfig?.provider || 'AI'} ${input.aiConfig?.model || ''}`.trim();
       warnings.push(
         visionResult.extraction
@@ -429,13 +431,15 @@ export async function parseSupplierInvoice(input: ParseSupplierInvoiceInput): Pr
       warnings: validateInvoice(finalInvoice),
     };
 
-    if (
-        (!visionFirstAttempted || visionFirstFailed) && (input.forceAi
+    const shouldRetryAiAfterOcr =
+      (!visionFirstAttempted || (visionFirstFailed && !visionProviderUnavailable && Boolean(ocrText.trim()))) &&
+      (input.forceAi
         ? input.aiConfig?.enabled && input.aiConfig.provider !== 'disabled'
         : input.aiConfig
-        ? Boolean(finalInvoice.handwriting?.detected) || shouldUseConfiguredAiInvoiceExtraction(finalInvoice, input.aiConfig)
-        : shouldUseAiInvoiceExtraction(finalInvoice))
-    ) {
+          ? Boolean(finalInvoice.handwriting?.detected) || shouldUseConfiguredAiInvoiceExtraction(finalInvoice, input.aiConfig)
+          : shouldUseAiInvoiceExtraction(finalInvoice));
+
+    if (shouldRetryAiAfterOcr) {
       if (input.aiConfig?.enabled && input.aiConfig.provider !== 'disabled') {
         warnings.push(
           isVisionConfigured(input.aiConfig)
@@ -446,11 +450,13 @@ export async function parseSupplierInvoice(input: ParseSupplierInvoiceInput): Pr
       let aiImagePaths = selectFullPageImagePaths(finalInvoice.raw.pages);
 
       if (aiImagePaths.length === 0) {
-        const rendered = await renderPdfToImages(input.filePath);
-        rendered.images.forEach((image) => tempFilesToClean.add(image.imagePath));
+        const rendered = cachedRenderedPdf ?? (await renderPdfToImages(input.filePath));
+        if (!cachedRenderedPdf) {
+          rendered.images.forEach((image) => tempFilesToClean.add(image.imagePath));
+        }
         finalInvoice = {
           ...finalInvoice,
-          warnings: [...finalInvoice.warnings, ...rendered.warnings],
+          warnings: cachedRenderedPdf ? finalInvoice.warnings : [...finalInvoice.warnings, ...rendered.warnings],
           raw: {
             ...finalInvoice.raw,
             pages: rendered.images.map((image) => ({

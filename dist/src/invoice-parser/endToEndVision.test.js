@@ -161,3 +161,15 @@ const aiInvoiceExtractor_1 = require("./aiInvoiceExtractor");
             process.env.OPENAI_API_KEY = prevEnv;
     }
 });
+(0, node_test_1.default)('tracks Gemini model cooldowns after 429/404/503 responses and expires cleanly', () => {
+    (0, aiInvoiceExtractor_1.clearGeminiModelCooldowns)();
+    const baseNow = 1_700_000_000_000;
+    strict_1.default.equal((0, aiInvoiceExtractor_1.isGeminiModelOnCooldown)('gemini-4-hydrogen', baseNow), false);
+    (0, aiInvoiceExtractor_1.recordGeminiModelCooldown)('gemini-4-hydrogen', 429, 'Quota exceeded for free_tier_requests per day', baseNow);
+    strict_1.default.equal((0, aiInvoiceExtractor_1.isGeminiModelOnCooldown)('gemini-4-hydrogen', baseNow + 60_000), true);
+    strict_1.default.equal((0, aiInvoiceExtractor_1.isGeminiModelOnCooldown)('gemini-4-hydrogen', baseNow + 11 * 60_000), false);
+    (0, aiInvoiceExtractor_1.recordGeminiModelCooldown)('gemini-3.5-flash-lite', 503, 'Service temporarily overloaded', baseNow);
+    strict_1.default.equal((0, aiInvoiceExtractor_1.isGeminiModelOnCooldown)('gemini-3.5-flash-lite', baseNow + 10_000), true);
+    strict_1.default.equal((0, aiInvoiceExtractor_1.isGeminiModelOnCooldown)('gemini-3.5-flash-lite', baseNow + 35_000), false);
+    (0, aiInvoiceExtractor_1.clearGeminiModelCooldowns)();
+});

@@ -2,8 +2,11 @@ import fs from 'fs/promises';
 import path from 'path';
 import { AiInvoiceExtractionConfig, OcrPageResult } from '../types';
 import { getGeminiOAuthAccessToken } from '../../services/geminiOAuthService';
+import { isGeminiModelOnCooldown, recordGeminiModelCooldown } from '../aiInvoiceExtractor';
 
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+const GEMINI_OCR_PAGE_BUDGET_MS = 35_000;
+const GEMINI_OCR_PER_ATTEMPT_TIMEOUT_MS = 20_000;
 
 function mimeTypeForImage(imagePath: string) {
   const extension = path.extname(imagePath).toLowerCase();
@@ -87,11 +90,21 @@ export async function geminiVisionOcr(
       ? configuredEndpoint
       : GEMINI_BASE_URL;
   const primaryModel = normalizeGeminiOcrModel(ocrConfig?.model);
-  const modelsToTry = buildGeminiOcrModelTryOrder(primaryModel);
+  const allModels = buildGeminiOcrModelTryOrder(primaryModel);
+  const modelsToTry = allModels.filter((model) => !isGeminiModelOnCooldown(model));
+  if (modelsToTry.length === 0) {
+    return {
+      pages: [],
+      warnings: [
+        `Google Gemini Vision OCR skipped: all configured Gemini models (${allModels.join(', ')}) are currently on quota/rate-limit cooldown.`,
+      ],
+    };
+  }
 
   const pages: OcrPageResult[] = [];
 
   for (const image of imagePaths) {
+    const pageDeadline = Date.now() + GEMINI_OCR_PAGE_BUDGET_MS;
     try {
       let buffer: Buffer = await fs.readFile(image.imagePath);
       let mediaType = mimeTypeForImage(image.imagePath);
@@ -118,45 +131,60 @@ export async function geminiVisionOcr(
       let payload: any = null;
 
       for (const model of modelsToTry) {
+        if (isGeminiModelOnCooldown(model)) continue;
+        const remainingMs = pageDeadline - Date.now();
+        if (remainingMs < 3_000) {
+          warnings.push(`Google Gemini Vision OCR exceeded ${Math.round(GEMINI_OCR_PAGE_BUDGET_MS / 1000)}s budget on page ${image.pageNumber}.`);
+          break;
+        }
         const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
-        response = await fetch(endpoint, {
-          method: 'POST',
-          signal: AbortSignal.timeout(45000),
-          headers: {
-            'Content-Type': 'application/json',
-            ...(accessToken
-              ? {
-                  Authorization: `Bearer ${accessToken}`,
-                  ...(projectId ? { 'x-goog-user-project': projectId } : {}),
-                }
-              : { 'X-goog-api-key': apiKey }),
-          },
-          body: JSON.stringify({
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  {
-                    text: 'Transcribe all visible text from this invoice/receipt image line by line as plain text. Preserve numbers, dates, PINs, quantities, unit prices, and totals accurately. Do not add commentary.',
-                  },
-                  {
-                    inline_data: {
-                      mime_type: mediaType,
-                      data: base64,
-                    },
-                  },
-                ],
-              },
-            ],
-            generationConfig: {
-              temperature: 0,
+        try {
+          response = await fetch(endpoint, {
+            method: 'POST',
+            signal: AbortSignal.timeout(Math.min(GEMINI_OCR_PER_ATTEMPT_TIMEOUT_MS, remainingMs)),
+            headers: {
+              'Content-Type': 'application/json',
+              ...(accessToken
+                ? {
+                    Authorization: `Bearer ${accessToken}`,
+                    ...(projectId ? { 'x-goog-user-project': projectId } : {}),
+                  }
+                : { 'X-goog-api-key': apiKey }),
             },
-          }),
-        });
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    {
+                      text: 'Transcribe all visible text from this invoice/receipt image line by line as plain text. Preserve numbers, dates, PINs, quantities, unit prices, and totals accurately. Do not add commentary.',
+                    },
+                    {
+                      inline_data: {
+                        mime_type: mediaType,
+                        data: base64,
+                      },
+                    },
+                  ],
+                },
+              ],
+              generationConfig: {
+                temperature: 0,
+              },
+            }),
+          });
+        } catch (fetchErr) {
+          response = null;
+          payload = null;
+          recordGeminiModelCooldown(model, 504, fetchErr instanceof Error ? fetchErr.message : String(fetchErr));
+          continue;
+        }
 
         payload = await response.json().catch(() => null);
         if (response.ok) break;
-        if ((response.status === 404 || response.status === 429) && modelsToTry.length > 1) {
+        const detail = payload?.error?.message || '';
+        if ([404, 429, 503, 504].includes(response.status)) {
+          recordGeminiModelCooldown(model, response.status, detail);
           continue;
         }
         break;

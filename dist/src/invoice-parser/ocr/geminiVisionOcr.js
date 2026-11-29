@@ -40,7 +40,10 @@ exports.geminiVisionOcr = geminiVisionOcr;
 const promises_1 = __importDefault(require("fs/promises"));
 const path_1 = __importDefault(require("path"));
 const geminiOAuthService_1 = require("../../services/geminiOAuthService");
+const aiInvoiceExtractor_1 = require("../aiInvoiceExtractor");
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+const GEMINI_OCR_PAGE_BUDGET_MS = 35_000;
+const GEMINI_OCR_PER_ATTEMPT_TIMEOUT_MS = 20_000;
 function mimeTypeForImage(imagePath) {
     const extension = path_1.default.extname(imagePath).toLowerCase();
     if (extension === '.jpg' || extension === '.jpeg')
@@ -111,9 +114,19 @@ async function geminiVisionOcr(imagePaths, ocrConfig, geminiApiKey, geminiOAuthC
         ? configuredEndpoint
         : GEMINI_BASE_URL;
     const primaryModel = normalizeGeminiOcrModel(ocrConfig?.model);
-    const modelsToTry = buildGeminiOcrModelTryOrder(primaryModel);
+    const allModels = buildGeminiOcrModelTryOrder(primaryModel);
+    const modelsToTry = allModels.filter((model) => !(0, aiInvoiceExtractor_1.isGeminiModelOnCooldown)(model));
+    if (modelsToTry.length === 0) {
+        return {
+            pages: [],
+            warnings: [
+                `Google Gemini Vision OCR skipped: all configured Gemini models (${allModels.join(', ')}) are currently on quota/rate-limit cooldown.`,
+            ],
+        };
+    }
     const pages = [];
     for (const image of imagePaths) {
+        const pageDeadline = Date.now() + GEMINI_OCR_PAGE_BUDGET_MS;
         try {
             let buffer = await promises_1.default.readFile(image.imagePath);
             let mediaType = mimeTypeForImage(image.imagePath);
@@ -139,45 +152,62 @@ async function geminiVisionOcr(imagePaths, ocrConfig, geminiApiKey, geminiOAuthC
             let response = null;
             let payload = null;
             for (const model of modelsToTry) {
+                if ((0, aiInvoiceExtractor_1.isGeminiModelOnCooldown)(model))
+                    continue;
+                const remainingMs = pageDeadline - Date.now();
+                if (remainingMs < 3_000) {
+                    warnings.push(`Google Gemini Vision OCR exceeded ${Math.round(GEMINI_OCR_PAGE_BUDGET_MS / 1000)}s budget on page ${image.pageNumber}.`);
+                    break;
+                }
                 const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
-                response = await fetch(endpoint, {
-                    method: 'POST',
-                    signal: AbortSignal.timeout(45000),
-                    headers: {
-                        'Content-Type': 'application/json',
-                        ...(accessToken
-                            ? {
-                                Authorization: `Bearer ${accessToken}`,
-                                ...(projectId ? { 'x-goog-user-project': projectId } : {}),
-                            }
-                            : { 'X-goog-api-key': apiKey }),
-                    },
-                    body: JSON.stringify({
-                        contents: [
-                            {
-                                role: 'user',
-                                parts: [
-                                    {
-                                        text: 'Transcribe all visible text from this invoice/receipt image line by line as plain text. Preserve numbers, dates, PINs, quantities, unit prices, and totals accurately. Do not add commentary.',
-                                    },
-                                    {
-                                        inline_data: {
-                                            mime_type: mediaType,
-                                            data: base64,
-                                        },
-                                    },
-                                ],
-                            },
-                        ],
-                        generationConfig: {
-                            temperature: 0,
+                try {
+                    response = await fetch(endpoint, {
+                        method: 'POST',
+                        signal: AbortSignal.timeout(Math.min(GEMINI_OCR_PER_ATTEMPT_TIMEOUT_MS, remainingMs)),
+                        headers: {
+                            'Content-Type': 'application/json',
+                            ...(accessToken
+                                ? {
+                                    Authorization: `Bearer ${accessToken}`,
+                                    ...(projectId ? { 'x-goog-user-project': projectId } : {}),
+                                }
+                                : { 'X-goog-api-key': apiKey }),
                         },
-                    }),
-                });
+                        body: JSON.stringify({
+                            contents: [
+                                {
+                                    role: 'user',
+                                    parts: [
+                                        {
+                                            text: 'Transcribe all visible text from this invoice/receipt image line by line as plain text. Preserve numbers, dates, PINs, quantities, unit prices, and totals accurately. Do not add commentary.',
+                                        },
+                                        {
+                                            inline_data: {
+                                                mime_type: mediaType,
+                                                data: base64,
+                                            },
+                                        },
+                                    ],
+                                },
+                            ],
+                            generationConfig: {
+                                temperature: 0,
+                            },
+                        }),
+                    });
+                }
+                catch (fetchErr) {
+                    response = null;
+                    payload = null;
+                    (0, aiInvoiceExtractor_1.recordGeminiModelCooldown)(model, 504, fetchErr instanceof Error ? fetchErr.message : String(fetchErr));
+                    continue;
+                }
                 payload = await response.json().catch(() => null);
                 if (response.ok)
                     break;
-                if ((response.status === 404 || response.status === 429) && modelsToTry.length > 1) {
+                const detail = payload?.error?.message || '';
+                if ([404, 429, 503, 504].includes(response.status)) {
+                    (0, aiInvoiceExtractor_1.recordGeminiModelCooldown)(model, response.status, detail);
                     continue;
                 }
                 break;

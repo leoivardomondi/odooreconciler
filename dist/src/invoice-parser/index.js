@@ -217,6 +217,7 @@ async function parseSupplierInvoice(input) {
         let ocrText = '';
         let visionFirstAttempted = false;
         let visionFirstFailed = false;
+        let visionProviderUnavailable = false;
         let cachedRenderedPdf = null;
         let rawPages = [
             {
@@ -290,6 +291,7 @@ async function parseSupplierInvoice(input) {
                 return visionInvoice;
             }
             visionFirstFailed = true;
+            visionProviderUnavailable = !visionResult.extraction;
             const modelLabel = `${input.aiConfig?.provider || 'AI'} ${input.aiConfig?.model || ''}`.trim();
             warnings.push(visionResult.extraction
                 ? `End-to-end vision extraction (${modelLabel}) confidence ${visionConfidence.toFixed(2)} was below configured threshold ${confidenceThreshold.toFixed(2)}; OCR fallback started.`
@@ -398,11 +400,13 @@ async function parseSupplierInvoice(input) {
             ...finalInvoice,
             warnings: (0, validateInvoice_1.validateInvoice)(finalInvoice),
         };
-        if ((!visionFirstAttempted || visionFirstFailed) && (input.forceAi
-            ? input.aiConfig?.enabled && input.aiConfig.provider !== 'disabled'
-            : input.aiConfig
-                ? Boolean(finalInvoice.handwriting?.detected) || (0, aiInvoiceExtractor_1.shouldUseConfiguredAiInvoiceExtraction)(finalInvoice, input.aiConfig)
-                : (0, aiInvoiceExtractor_1.shouldUseAiInvoiceExtraction)(finalInvoice))) {
+        const shouldRetryAiAfterOcr = (!visionFirstAttempted || (visionFirstFailed && !visionProviderUnavailable && Boolean(ocrText.trim()))) &&
+            (input.forceAi
+                ? input.aiConfig?.enabled && input.aiConfig.provider !== 'disabled'
+                : input.aiConfig
+                    ? Boolean(finalInvoice.handwriting?.detected) || (0, aiInvoiceExtractor_1.shouldUseConfiguredAiInvoiceExtraction)(finalInvoice, input.aiConfig)
+                    : (0, aiInvoiceExtractor_1.shouldUseAiInvoiceExtraction)(finalInvoice));
+        if (shouldRetryAiAfterOcr) {
             if (input.aiConfig?.enabled && input.aiConfig.provider !== 'disabled') {
                 warnings.push(isVisionConfigured(input.aiConfig)
                     ? `AI interpretation configured: ${input.aiConfig.provider} ${input.aiConfig.model || ''} retrying with OCR/PDF text after primary vision pass.`
@@ -410,11 +414,13 @@ async function parseSupplierInvoice(input) {
             }
             let aiImagePaths = selectFullPageImagePaths(finalInvoice.raw.pages);
             if (aiImagePaths.length === 0) {
-                const rendered = await (0, renderPdfToImages_1.renderPdfToImages)(input.filePath);
-                rendered.images.forEach((image) => tempFilesToClean.add(image.imagePath));
+                const rendered = cachedRenderedPdf ?? (await (0, renderPdfToImages_1.renderPdfToImages)(input.filePath));
+                if (!cachedRenderedPdf) {
+                    rendered.images.forEach((image) => tempFilesToClean.add(image.imagePath));
+                }
                 finalInvoice = {
                     ...finalInvoice,
-                    warnings: [...finalInvoice.warnings, ...rendered.warnings],
+                    warnings: cachedRenderedPdf ? finalInvoice.warnings : [...finalInvoice.warnings, ...rendered.warnings],
                     raw: {
                         ...finalInvoice.raw,
                         pages: rendered.images.map((image) => ({
