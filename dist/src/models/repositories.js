@@ -201,6 +201,7 @@ exports.upsertCrossCompanyPoLog = upsertCrossCompanyPoLog;
 exports.getCrossCompanyPoLogs = getCrossCompanyPoLogs;
 exports.getCrossCompanyPoLogsCount = getCrossCompanyPoLogsCount;
 exports.getCrossCompanyPoLogBySourcePoId = getCrossCompanyPoLogBySourcePoId;
+exports.purgeInvalidCrossCompanyPoLogs = purgeInvalidCrossCompanyPoLogs;
 const crypto_1 = require("crypto");
 const uuid_1 = require("uuid");
 const db_1 = require("./db");
@@ -5239,4 +5240,18 @@ async function getCrossCompanyPoLogsCount(options = {}) {
 }
 async function getCrossCompanyPoLogBySourcePoId(sourcePoId, targetCompanyId = 3) {
     return (0, db_1.queryOne)(`SELECT * FROM cross_company_po_logs WHERE source_po_id = ? AND target_company_id = ? LIMIT 1`, [sourcePoId, targetCompanyId]);
+}
+/**
+ * Removes bogus rows that were logged from native Company 3 SO/MO POs
+ * (which never had a Company 1 source PO) rather than true Company 1 -> Company 3 ETR PO transfers.
+ */
+async function purgeInvalidCrossCompanyPoLogs(targetCompanyId = 3) {
+    await (0, db_1.execute)(`DELETE FROM cross_company_po_logs
+     WHERE target_company_id = ?
+       AND (
+         source_state = 'unknown'
+         OR (target_po_id IS NOT NULL AND source_po_id = target_po_id)
+         OR source_po_name IS NULL
+         OR source_po_name NOT LIKE 'P%'
+       )`, [targetCompanyId]);
 }

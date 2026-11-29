@@ -7166,3 +7166,21 @@ export async function getCrossCompanyPoLogBySourcePoId(
   );
 }
 
+/**
+ * Removes bogus rows that were logged from native Company 3 SO/MO POs
+ * (which never had a Company 1 source PO) rather than true Company 1 -> Company 3 ETR PO transfers.
+ */
+export async function purgeInvalidCrossCompanyPoLogs(targetCompanyId = 3): Promise<void> {
+  await execute(
+    `DELETE FROM cross_company_po_logs
+     WHERE target_company_id = ?
+       AND (
+         source_state = 'unknown'
+         OR (target_po_id IS NOT NULL AND source_po_id = target_po_id)
+         OR source_po_name IS NULL
+         OR source_po_name NOT LIKE 'P%'
+       )`,
+    [targetCompanyId],
+  );
+}
+
