@@ -11,6 +11,7 @@ import {
   isStandaloneDeliveryNoteDocument,
   selectExistingVendorBillForMatchedPurchaseOrders,
   vendorBillMatchesParsedInvoice,
+  vendorNamesMatch,
 } from './poBillAutomationService';
 
 const purchaseOrder: PurchaseOrderSummary = {
@@ -326,4 +327,80 @@ test('builds scheduler broad and eligible PO candidates from a single PO search'
   assert.equal(calls.filter((call) => call.model === 'purchase.order.line').length, 1);
   assert.deepEqual(result.broadCandidates.map((candidate) => candidate.purchaseOrder.id), [102, 101]);
   assert.deepEqual(result.eligibleCandidates.map((candidate) => candidate.purchaseOrder.id), [102]);
+});
+
+test('matches spaced, compound, and short-word vendor names without false positives', () => {
+  assert.equal(vendorNamesMatch('Tiptop Woods Co. Ltd', 'TIP TOP'), true);
+  assert.equal(vendorNamesMatch('TIP TOP', 'Tiptop Woods Co. Ltd'), true);
+  assert.equal(vendorNamesMatch('RAI MDF', 'RAI MDF LIMITED'), true);
+  assert.equal(vendorNamesMatch('RAI MDF KENYA', 'RAI MDF LIMITED'), true);
+  assert.equal(vendorNamesMatch('Lakeland Logistics', 'LAKE LAND CARGO'), true);
+  assert.equal(vendorNamesMatch('Quickmart', 'QUICK MART LTD'), true);
+  assert.equal(vendorNamesMatch('Fly Angel', 'FLYANGEL ENTERPRISES'), true);
+  assert.equal(vendorNamesMatch('Junny Tech', 'JUNNYTECH ENTERPRISES'), true);
+  assert.equal(vendorNamesMatch('Sabeliwood', 'Sabeli wood LTD Kisumu'), true);
+  assert.equal(vendorNamesMatch('saradh', 'SARADHY ENTERPRISES LTD'), true);
+  assert.equal(vendorNamesMatch('P.G. Bison', 'PG Bison Kenya Ltd'), true);
+  assert.equal(vendorNamesMatch('Fulchand Shah', 'Fulchand Keshavji Shah'), true);
+
+  // Must never cross-match unrelated vendors or generic-only terms
+  assert.equal(vendorNamesMatch('Tiptop Woods Co. Ltd', 'Timsales Limited'), false);
+  assert.equal(vendorNamesMatch('Brubo Hardware', 'Pabari Hardware'), false);
+  assert.equal(vendorNamesMatch('Emirates Enterprises', 'Junnytech Enterprises'), false);
+  assert.equal(vendorNamesMatch('Urban Vibe Interior Design Limited', 'TIP TOP'), false);
+  assert.equal(vendorNamesMatch('Tiptop Woods Co. Ltd', 'Top'), false);
+  assert.equal(vendorNamesMatch('Kenya Hardware Ltd', 'Nairobi Hardware Ltd'), false);
+});
+
+test('resolves spaced Odoo supplier TIP TOP for Tiptop Woods Co. Ltd invoice', async () => {
+  const client = {
+    searchReadRecords: async (model: string, options: any) => {
+      if (model === 'res.partner') {
+        const domainStr = JSON.stringify(options.domain || []);
+        if (domainStr.includes('supplier_rank')) {
+          return [
+            { id: 44, name: 'TIP TOP' },
+            { id: 61, name: 'QUICK MART LTD' },
+          ];
+        }
+        return [];
+      }
+      if (model === 'purchase.order') {
+        return [
+          {
+            id: 1315,
+            name: 'P01316',
+            state: 'purchase',
+            date_order: '2026-11-02 08:13:29',
+            amount_total: 10950,
+            amount_untaxed: 9439.66,
+            partner_id: [44, 'TIP TOP'],
+            invoice_status: 'to invoice',
+          },
+        ];
+      }
+      if (model === 'mail.message' || model === 'purchase.order.line') {
+        return [];
+      }
+      return [];
+    },
+    searchCountRecords: async () => 0,
+  };
+
+  const result = await findPurchaseOrderCandidatesForScheduler(client as any, parsedInvoice({
+    vendorName: 'Tiptop Woods Co. Ltd',
+    filenameVendorHint: null,
+    invoiceDate: '2026-11-02',
+    invoiceNumber: 'KRACU0100069554/2445',
+    grandTotal: 10950,
+    untaxedTotal: null,
+    items: [],
+    itemCount: 0,
+  }));
+
+  assert.equal(result.eligibleCandidates.length, 1);
+  assert.equal(result.eligibleCandidates[0].purchaseOrder.name, 'P01316');
+  assert.equal(result.eligibleCandidates[0].vendorScore, 40);
+  assert.equal(result.eligibleCandidates[0].totalScore, 40);
+  assert.equal(isReliablePoBillCandidate(result.eligibleCandidates[0]), true);
 });

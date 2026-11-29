@@ -266,3 +266,74 @@ function parsedInvoice(overrides = {}) {
     strict_1.default.deepEqual(result.broadCandidates.map((candidate) => candidate.purchaseOrder.id), [102, 101]);
     strict_1.default.deepEqual(result.eligibleCandidates.map((candidate) => candidate.purchaseOrder.id), [102]);
 });
+(0, node_test_1.default)('matches spaced, compound, and short-word vendor names without false positives', () => {
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('Tiptop Woods Co. Ltd', 'TIP TOP'), true);
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('TIP TOP', 'Tiptop Woods Co. Ltd'), true);
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('RAI MDF', 'RAI MDF LIMITED'), true);
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('RAI MDF KENYA', 'RAI MDF LIMITED'), true);
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('Lakeland Logistics', 'LAKE LAND CARGO'), true);
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('Quickmart', 'QUICK MART LTD'), true);
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('Fly Angel', 'FLYANGEL ENTERPRISES'), true);
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('Junny Tech', 'JUNNYTECH ENTERPRISES'), true);
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('Sabeliwood', 'Sabeli wood LTD Kisumu'), true);
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('saradh', 'SARADHY ENTERPRISES LTD'), true);
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('P.G. Bison', 'PG Bison Kenya Ltd'), true);
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('Fulchand Shah', 'Fulchand Keshavji Shah'), true);
+    // Must never cross-match unrelated vendors or generic-only terms
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('Tiptop Woods Co. Ltd', 'Timsales Limited'), false);
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('Brubo Hardware', 'Pabari Hardware'), false);
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('Emirates Enterprises', 'Junnytech Enterprises'), false);
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('Urban Vibe Interior Design Limited', 'TIP TOP'), false);
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('Tiptop Woods Co. Ltd', 'Top'), false);
+    strict_1.default.equal((0, poBillAutomationService_1.vendorNamesMatch)('Kenya Hardware Ltd', 'Nairobi Hardware Ltd'), false);
+});
+(0, node_test_1.default)('resolves spaced Odoo supplier TIP TOP for Tiptop Woods Co. Ltd invoice', async () => {
+    const client = {
+        searchReadRecords: async (model, options) => {
+            if (model === 'res.partner') {
+                const domainStr = JSON.stringify(options.domain || []);
+                if (domainStr.includes('supplier_rank')) {
+                    return [
+                        { id: 44, name: 'TIP TOP' },
+                        { id: 61, name: 'QUICK MART LTD' },
+                    ];
+                }
+                return [];
+            }
+            if (model === 'purchase.order') {
+                return [
+                    {
+                        id: 1315,
+                        name: 'P01316',
+                        state: 'purchase',
+                        date_order: '2026-11-02 08:13:29',
+                        amount_total: 10950,
+                        amount_untaxed: 9439.66,
+                        partner_id: [44, 'TIP TOP'],
+                        invoice_status: 'to invoice',
+                    },
+                ];
+            }
+            if (model === 'mail.message' || model === 'purchase.order.line') {
+                return [];
+            }
+            return [];
+        },
+        searchCountRecords: async () => 0,
+    };
+    const result = await (0, poBillAutomationService_1.findPurchaseOrderCandidatesForScheduler)(client, parsedInvoice({
+        vendorName: 'Tiptop Woods Co. Ltd',
+        filenameVendorHint: null,
+        invoiceDate: '2026-11-02',
+        invoiceNumber: 'KRACU0100069554/2445',
+        grandTotal: 10950,
+        untaxedTotal: null,
+        items: [],
+        itemCount: 0,
+    }));
+    strict_1.default.equal(result.eligibleCandidates.length, 1);
+    strict_1.default.equal(result.eligibleCandidates[0].purchaseOrder.name, 'P01316');
+    strict_1.default.equal(result.eligibleCandidates[0].vendorScore, 40);
+    strict_1.default.equal(result.eligibleCandidates[0].totalScore, 40);
+    strict_1.default.equal((0, poBillAutomationService_1.isReliablePoBillCandidate)(result.eligibleCandidates[0]), true);
+});

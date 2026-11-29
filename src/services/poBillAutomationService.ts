@@ -80,7 +80,11 @@ const DOCUMENT_TAG_CACHE_TTL_MS = 10 * 60 * 1000;
 let cachedValidatedDocumentTagEntry: { id: number | null; fetchedAt: number } | null = null;
 let cachedDeliveryNoteDocumentTagEntry: { id: number | null; fetchedAt: number } | null = null;
 const journalCache = new Map<string, { id: number; name: string; code: string } | null>();
-const vendorPartnerIdCache = new Map<string, { ids: number[]; expiresAt: number }>();
+const VENDOR_PARTNER_CACHE_TTL_MS = 15 * 60 * 1000;
+const vendorPartnerIdCacheByClient = new WeakMap<object, Map<string, { ids: number[]; expiresAt: number }>>();
+const sharedVendorPartnerIdCache = new Map<string, { ids: number[]; expiresAt: number }>();
+const supplierCatalogCacheByClient = new WeakMap<object, { partners: Array<{ id: number; name?: string | null }>; expiresAt: number }>();
+let sharedSupplierCatalogCache: { partners: Array<{ id: number; name?: string | null }>; expiresAt: number } | null = null;
 
 interface ScoredPurchaseOrder {
   order: PurchaseOrderSummary;
@@ -839,7 +843,13 @@ function daysBetween(left: Date | null, right: Date | null): number | null {
   return Number.isFinite(days) ? days : null;
 }
 
-function vendorNamesMatch(left: string | null | undefined, right: string | null | undefined) {
+function extractDistinctiveVendorTokens(normalizedName: string) {
+  return normalizedName
+    .split(' ')
+    .filter((word) => /^[a-z0-9]+$/.test(word) && !GENERIC_VENDOR_WORDS.has(word));
+}
+
+export function vendorNamesMatch(left: string | null | undefined, right: string | null | undefined) {
   const first = normalizeVendorName(left);
   const second = normalizeVendorName(right);
   if (!first.name || !second.name) return false;
@@ -848,13 +858,43 @@ function vendorNamesMatch(left: string | null | undefined, right: string | null 
   }
 
   // Prefer distinctive identity words. Generic terms such as ENTERPRISES,
-  // KENYA, INTERIORS, SUPPLY, or LTD must never match two unrelated vendors.
-  const firstWords = first.name
-    .split(' ')
-    .filter((word) => /^[a-z]{4,}$/.test(word) && !GENERIC_VENDOR_WORDS.has(word));
-  const secondWords = second.name
-    .split(' ')
-    .filter((word) => /^[a-z]{4,}$/.test(word) && !GENERIC_VENDOR_WORDS.has(word));
+  // KENYA, INTERIORS, SUPPLY, WOODS, or LTD must never match two unrelated vendors.
+  const firstDistinctive = extractDistinctiveVendorTokens(first.name);
+  const secondDistinctive = extractDistinctiveVendorTokens(second.name);
+  if (firstDistinctive.length === 0 || secondDistinctive.length === 0) return false;
+
+  const firstDistinctiveCompact = firstDistinctive.join('');
+  const secondDistinctiveCompact = secondDistinctive.join('');
+
+  // Space-insensitive comparison of distinctive vendor identity so names like
+  // "Tiptop Woods Co. Ltd" <-> "TIP TOP", "Quickmart" <-> "QUICK MART LTD",
+  // "Lake Land Cargo" <-> "Lakeland", and "RAI MDF" <-> "RAI MDF LIMITED" match.
+  if (
+    firstDistinctiveCompact.length >= 3 &&
+    firstDistinctiveCompact === secondDistinctiveCompact
+  ) {
+    return true;
+  }
+
+  const minDistinctiveLen = Math.min(firstDistinctiveCompact.length, secondDistinctiveCompact.length);
+  if (
+    minDistinctiveLen >= 5 &&
+    (firstDistinctiveCompact.startsWith(secondDistinctiveCompact) ||
+      secondDistinctiveCompact.startsWith(firstDistinctiveCompact))
+  ) {
+    return true;
+  }
+
+  if (
+    minDistinctiveLen >= 6 &&
+    (firstDistinctiveCompact.includes(secondDistinctiveCompact) ||
+      secondDistinctiveCompact.includes(firstDistinctiveCompact))
+  ) {
+    return true;
+  }
+
+  const firstWords = firstDistinctive.filter((word) => /^[a-z]{4,}$/.test(word));
+  const secondWords = secondDistinctive.filter((word) => /^[a-z]{4,}$/.test(word));
   if (firstWords.length === 0 || secondWords.length === 0) return false;
 
   if (
@@ -1204,46 +1244,103 @@ export function isReliablePoBillCandidate(candidate: PoBillAutomationCandidate) 
     candidate.score >= AUTO_MATCH_THRESHOLD;
 }
 
+function getVendorPartnerIdCache(client: OdooClient) {
+  if (client instanceof OdooClient) {
+    return sharedVendorPartnerIdCache;
+  }
+  let cache = vendorPartnerIdCacheByClient.get(client);
+  if (!cache) {
+    cache = new Map();
+    vendorPartnerIdCacheByClient.set(client, cache);
+  }
+  return cache;
+}
+
+async function getSupplierPartnerCatalog(client: OdooClient) {
+  const now = Date.now();
+  const cached = client instanceof OdooClient
+    ? sharedSupplierCatalogCache
+    : supplierCatalogCacheByClient.get(client) || null;
+  if (cached && now < cached.expiresAt) {
+    return cached.partners;
+  }
+
+  const partners = await client.searchReadRecords<{ id: number; name?: string | null }>('res.partner', {
+    domain: [['supplier_rank', '>', 0]],
+    fields: ['id', 'name'],
+    limit: 1000,
+    order: 'id asc',
+  }).catch(() => []);
+
+  const entry = { partners, expiresAt: now + VENDOR_PARTNER_CACHE_TTL_MS };
+  if (client instanceof OdooClient) {
+    sharedSupplierCatalogCache = entry;
+  } else {
+    supplierCatalogCacheByClient.set(client, entry);
+  }
+  return partners;
+}
+
 async function resolveVendorPartnerIds(
   client: OdooClient,
   parsedInvoice: PoBillAutomationResult['parsedInvoice'],
 ) {
   const cacheKey = `${parsedInvoice.vendorName || ''}::${parsedInvoice.filenameVendorHint || ''}`;
   const now = Date.now();
-  if (vendorPartnerIdCache.has(cacheKey)) {
-    const entry = vendorPartnerIdCache.get(cacheKey)!;
+  const cache = getVendorPartnerIdCache(client);
+  if (cache.has(cacheKey)) {
+    const entry = cache.get(cacheKey)!;
     if (now < entry.expiresAt) {
       return entry.ids;
     }
   }
 
-  const hints = [parsedInvoice.vendorName, parsedInvoice.filenameVendorHint]
-    .map((value) => normalizeVendorName(value).name)
-    .filter(Boolean)
-    .flatMap((value) => value.split(' ').filter((word) => word.length >= 4 && !GENERIC_VENDOR_WORDS.has(word)))
-    .filter((value, index, values) => values.indexOf(value) === index)
-    .slice(0, 3);
-  if (hints.length === 0) return [];
-
-  const partners = await client.searchReadRecords<{ id: number; name?: string | null }>('res.partner', {
-    domain: buildOrDomain(hints.map((hint) => ['name', 'ilike', hint])),
-    fields: ['id', 'name'],
-    limit: hints.length * 100,
-    order: 'id asc',
-  }).catch(() => []);
-
   const ids = new Set<number>();
-  for (const partner of partners) {
-    if (
-      typeof partner.id === 'number' &&
-      (vendorNamesMatch(parsedInvoice.vendorName, partner.name || '') ||
-        vendorNamesMatch(parsedInvoice.filenameVendorHint, partner.name || ''))
-    ) {
-      ids.add(partner.id);
+  const addMatchingPartners = (partners: Array<{ id: number; name?: string | null }>) => {
+    for (const partner of partners) {
+      if (
+        typeof partner.id === 'number' &&
+        (vendorNamesMatch(parsedInvoice.vendorName, partner.name || '') ||
+          vendorNamesMatch(parsedInvoice.filenameVendorHint, partner.name || ''))
+      ) {
+        ids.add(partner.id);
+      }
+    }
+  };
+
+  // Match against the cached Odoo supplier catalog in memory first so spacing,
+  // punctuation, and short-word variations (e.g. "Tiptop Woods" <-> "TIP TOP",
+  // "RAI MDF" <-> "RAI MDF LIMITED") are never missed by SQL ILIKE queries.
+  const suppliers = await getSupplierPartnerCatalog(client);
+  addMatchingPartners(suppliers);
+
+  // Fallback to an ILIKE lookup across all res.partner records only when no
+  // supplier_rank > 0 partner matched (e.g. PO created for a generic contact).
+  if (ids.size === 0) {
+    const hints = [parsedInvoice.vendorName, parsedInvoice.filenameVendorHint]
+      .map((value) => normalizeVendorName(value).name)
+      .filter(Boolean)
+      .flatMap((value) =>
+        value
+          .split(' ')
+          .filter((word) => word.length >= 3 && !GENERIC_VENDOR_WORDS.has(word)),
+      )
+      .filter((value, index, values) => values.indexOf(value) === index)
+      .slice(0, 4);
+
+    if (hints.length > 0) {
+      const partners = await client.searchReadRecords<{ id: number; name?: string | null }>('res.partner', {
+        domain: buildOrDomain(hints.map((hint) => ['name', 'ilike', hint])),
+        fields: ['id', 'name'],
+        limit: hints.length * 100,
+        order: 'id asc',
+      }).catch(() => []);
+      addMatchingPartners(partners);
     }
   }
+
   const result = [...ids];
-  vendorPartnerIdCache.set(cacheKey, { ids: result, expiresAt: now + 15 * 60 * 1000 });
+  cache.set(cacheKey, { ids: result, expiresAt: now + VENDOR_PARTNER_CACHE_TTL_MS });
   return result;
 }
 
@@ -2139,12 +2236,22 @@ async function loadPurchaseOrderCandidateSearch(
   // Apply the vendor scope in Odoo before pagination. Searching the newest
   // 100 POs globally can hide an older exact match behind unrelated vendors.
   if (hasReadableVendor && vendorPartnerIds.length === 0) {
-    return {
-      hasReadableVendor: true,
-      approvalDates: new Map(),
-      processedByPo: {},
-      scoredOrders: [],
-    };
+    if (typeof parsedInvoice.grandTotal !== 'number') {
+      return {
+        hasReadableVendor: true,
+        approvalDates: new Map(),
+        processedByPo: {},
+        scoredOrders: [],
+      };
+    }
+
+    // Last-resort safety net for POs on a non-supplier contact whose partner
+    // name has different spacing from the invoice: narrow by exact total and
+    // date window, while still requiring vendorScore > 0 downstream.
+    domain.push(
+      ['amount_total', '>=', parsedInvoice.grandTotal - Math.max(TOTAL_TOLERANCE, 10)],
+      ['amount_total', '<=', parsedInvoice.grandTotal + Math.max(TOTAL_TOLERANCE, 10)],
+    );
   }
   if (vendorPartnerIds.length > 0) {
     domain.push(['partner_id', 'in', vendorPartnerIds]);
