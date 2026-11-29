@@ -5,6 +5,7 @@ import {
   computeItemScore,
   comparePoBillCandidates,
   evaluatePoBillExtractionQuality,
+  findPurchaseOrder,
   findPurchaseOrderCandidatesForScheduler,
   isCompletedPoBillActivityNote,
   isPurchaseOrderApprovalMessage,
@@ -427,4 +428,73 @@ test('does not block auto-proceed when invoice line items are missing', () => {
   });
   assert.equal(malformedAi.passed, false);
   assert.equal(malformedAi.status, 'fail');
+});
+
+test('excludes Company 3 (URBAN VIBE 2) POs from candidate matching and explicit PO lookup', async () => {
+  const poDomains: unknown[][] = [];
+  const client = {
+    getTargetCompanyIdValue: async () => 1,
+    searchReadRecords: async (model: string, options: any) => {
+      if (model === 'res.partner') {
+        return [{ id: 100, name: 'SARADHY ENTERPRISES LTD' }];
+      }
+      if (model === 'purchase.order') {
+        poDomains.push(options.domain || []);
+        return [
+          {
+            id: 1486,
+            name: 'P01487',
+            state: 'purchase',
+            date_order: '2026-11-23 14:34:36',
+            amount_total: 1920,
+            amount_untaxed: 1655.17,
+            partner_id: [100, 'SARADHY ENTERPRISES LTD'],
+            company_id: [3, 'URBAN VIBE 2'],
+            invoice_status: 'to invoice',
+          },
+          {
+            id: 1490,
+            name: 'P01490',
+            state: 'purchase',
+            date_order: '2026-11-23 15:00:00',
+            amount_total: 1920,
+            amount_untaxed: 1655.17,
+            partner_id: [100, 'SARADHY ENTERPRISES LTD'],
+            company_id: [1, 'URBAN VIBE INTERIOR DESIGN COMPANY LTD'],
+            invoice_status: 'to invoice',
+          },
+        ];
+      }
+      return [];
+    },
+    searchCountRecords: async () => 0,
+  };
+
+  const candidates = await findPurchaseOrderCandidatesForScheduler(client as any, parsedInvoice({
+    vendorName: 'SARADHY ENTERPRISES LTD',
+    invoiceDate: '2026-11-23',
+    grandTotal: 1920,
+  }));
+
+  assert.equal(
+    poDomains.some((domain) => JSON.stringify(domain).includes('["company_id","=",1]')),
+    true,
+  );
+  assert.deepEqual(candidates.eligibleCandidates.map((c) => c.purchaseOrder.name), ['P01490']);
+
+  const explicitCompany3Client = {
+    getTargetCompanyIdValue: async () => 1,
+    searchReadRecords: async (_model: string, options: any) => {
+      assert.equal(JSON.stringify(options.domain).includes('["company_id","=",1]'), true);
+      return [
+        {
+          id: 1486,
+          name: 'P01487',
+          company_id: [3, 'URBAN VIBE 2'],
+        },
+      ];
+    },
+  };
+  const found = await findPurchaseOrder(explicitCompany3Client as any, 'P01487');
+  assert.equal(found, null);
 });

@@ -138,6 +138,25 @@ function ensurePoBillFilenameExtension(filename, mimetype) {
     }
     return `${filename}${PO_BILL_EXTENSION_BY_MIMETYPE[String(mimetype || '').toLowerCase()] || ''}`;
 }
+async function getTargetCompanyId(client) {
+    if (typeof client.getTargetCompanyIdValue === 'function') {
+        return client.getTargetCompanyIdValue();
+    }
+    return 1;
+}
+function extractRelationId(value) {
+    if (typeof value === 'number' && Number.isFinite(value))
+        return value;
+    if (Array.isArray(value) && typeof value[0] === 'number' && Number.isFinite(value[0]))
+        return value[0];
+    return null;
+}
+function isRecordInTargetCompany(record, targetCompanyId) {
+    if (!record)
+        return false;
+    const companyId = extractRelationId(record.company_id);
+    return companyId === null || companyId === targetCompanyId;
+}
 function normalizeText(value) {
     return String(value || '')
         .toLowerCase()
@@ -1694,8 +1713,14 @@ async function findPurchaseOrder(client, searchTerm) {
     if (!value) {
         return null;
     }
+    const targetCompanyId = await getTargetCompanyId(client);
     const orders = await client.searchReadRecords('purchase.order', {
-        domain: ['|', ['name', '=', value], ['partner_ref', 'ilike', value]],
+        domain: [
+            ['company_id', '=', targetCompanyId],
+            '|',
+            ['name', '=', value],
+            ['partner_ref', 'ilike', value],
+        ],
         fields: [
             'id',
             'name',
@@ -1705,6 +1730,7 @@ async function findPurchaseOrder(client, searchTerm) {
             'amount_total',
             'amount_untaxed',
             'partner_id',
+            'company_id',
             'currency_id',
             'invoice_status',
             'user_id',
@@ -1713,7 +1739,8 @@ async function findPurchaseOrder(client, searchTerm) {
         limit: 2,
         order: 'date_order desc, id desc',
     });
-    return orders.length === 1 ? orders[0] : null;
+    const scopedOrders = orders.filter((order) => isRecordInTargetCompany(order, targetCompanyId));
+    return scopedOrders.length === 1 ? scopedOrders[0] : null;
 }
 async function findPurchaseOrderCandidates(client, parsedInvoice, options = {}) {
     const context = await loadPurchaseOrderCandidateSearch(client, parsedInvoice, options);
@@ -1741,8 +1768,9 @@ async function findPurchaseOrderCandidatesForScheduler(client, parsedInvoice, op
     };
 }
 async function loadPurchaseOrderCandidateSearch(client, parsedInvoice, options = {}) {
+    const targetCompanyId = await getTargetCompanyId(client);
     const invoiceDate = parseLooseDate(parsedInvoice.invoiceDate);
-    const domain = [];
+    const domain = [['company_id', '=', targetCompanyId]];
     const hasReadableVendor = Boolean(normalizeVendorName(parsedInvoice.vendorName).name || normalizeVendorName(parsedInvoice.filenameVendorHint).name);
     const vendorPartnerIds = hasReadableVendor
         ? await resolveVendorPartnerIds(client, parsedInvoice)
@@ -1794,7 +1822,7 @@ async function loadPurchaseOrderCandidateSearch(client, parsedInvoice, options =
         to.setDate(to.getDate() + 45);
         domain.push(['date_order', '>=', from.toISOString().slice(0, 10)], ['date_order', '<=', to.toISOString().slice(0, 10)]);
     }
-    const orders = await searchPurchaseOrdersAcrossPages(client, domain, [
+    const rawOrders = await searchPurchaseOrdersAcrossPages(client, domain, [
         'id',
         'name',
         'state',
@@ -1803,6 +1831,7 @@ async function loadPurchaseOrderCandidateSearch(client, parsedInvoice, options =
         'amount_total',
         'amount_untaxed',
         'partner_id',
+        'company_id',
         'currency_id',
         'invoice_status',
         'user_id',
@@ -1810,6 +1839,7 @@ async function loadPurchaseOrderCandidateSearch(client, parsedInvoice, options =
         'invoice_ids',
         'invoice_count',
     ]);
+    const orders = rawOrders.filter((order) => isRecordInTargetCompany(order, targetCompanyId));
     const orderIds = orders.map((order) => order.id);
     const processedByPo = await (0, repositories_1.getLatestPoBillProcessedDocumentsByPurchaseOrderIds)(orderIds).catch(() => ({}));
     let filteredOrders = orders;
@@ -1918,6 +1948,7 @@ async function refreshPurchaseOrder(client, purchaseOrderId) {
         'amount_total',
         'amount_untaxed',
         'partner_id',
+        'company_id',
         'currency_id',
         'invoice_status',
         'user_id',
@@ -1945,15 +1976,18 @@ async function createUploadAttachment(client, attachment) {
     });
 }
 async function findVendorBillsForPurchaseOrder(client, purchaseOrderName) {
-    return client.searchReadRecords('account.move', {
+    const targetCompanyId = await getTargetCompanyId(client);
+    const bills = await client.searchReadRecords('account.move', {
         domain: [
+            ['company_id', '=', targetCompanyId],
             ['move_type', '=', 'in_invoice'],
             ['invoice_origin', '=', purchaseOrderName],
         ],
-        fields: ['id', 'name', 'ref', 'state', 'invoice_date', 'invoice_origin', 'amount_total'],
+        fields: ['id', 'name', 'ref', 'state', 'invoice_date', 'invoice_origin', 'amount_total', 'company_id'],
         limit: 20,
         order: 'id desc',
     });
+    return bills.filter((bill) => isRecordInTargetCompany(bill, targetCompanyId));
 }
 async function findVendorBillsForPurchaseOrders(client, purchaseOrderNames) {
     const bills = await Promise.all(purchaseOrderNames.map((name) => findVendorBillsForPurchaseOrder(client, name)));
@@ -1974,6 +2008,7 @@ function vendorBillMatchesParsedInvoice(bill, parsedInvoice) {
     return numberMatches || totalMatchesInvoice;
 }
 async function findVendorBillEvidence(client, input) {
+    const targetCompanyId = await getTargetCompanyId(client);
     if (input.vendorBillId) {
         const records = await client.readRecords('account.move', [input.vendorBillId], [
             'id',
@@ -1983,13 +2018,17 @@ async function findVendorBillEvidence(client, input) {
             'invoice_date',
             'invoice_origin',
             'amount_total',
+            'company_id',
         ]).catch(() => []);
-        const record = records.find((bill) => bill.id === input.vendorBillId);
+        const record = records.find((bill) => bill.id === input.vendorBillId && isRecordInTargetCompany(bill, targetCompanyId));
         if (record) {
             return record;
         }
     }
-    const domain = [['move_type', '=', 'in_invoice']];
+    const domain = [
+        ['company_id', '=', targetCompanyId],
+        ['move_type', '=', 'in_invoice'],
+    ];
     const alternatives = [];
     if (input.vendorBillName) {
         alternatives.push(['name', '=', input.vendorBillName], ['ref', '=', input.vendorBillName]);
@@ -2011,12 +2050,13 @@ async function findVendorBillEvidence(client, input) {
     }
     const bills = await client.searchReadRecords('account.move', {
         domain,
-        fields: ['id', 'name', 'ref', 'state', 'invoice_date', 'invoice_origin', 'amount_total'],
+        fields: ['id', 'name', 'ref', 'state', 'invoice_date', 'invoice_origin', 'amount_total', 'company_id'],
         limit: 10,
         order: 'id desc',
     }).catch(() => []);
-    return bills.find((bill) => (input.vendorBillName && (bill.name === input.vendorBillName || bill.ref === input.vendorBillName)) ||
-        (input.purchaseOrderName && bill.invoice_origin === input.purchaseOrderName)) || null;
+    return bills.find((bill) => isRecordInTargetCompany(bill, targetCompanyId) &&
+        ((input.vendorBillName && (bill.name === input.vendorBillName || bill.ref === input.vendorBillName)) ||
+            (input.purchaseOrderName && bill.invoice_origin === input.purchaseOrderName))) || null;
 }
 async function findPoBillAutomationChatterEvidence(client, purchaseOrderId, input) {
     const messages = await client.searchReadRecords('mail.message', {
@@ -2246,6 +2286,25 @@ async function repairAlreadyMatchedPoBillDocument(client, input) {
     return { vendorBill, chatter, chatterMessage, documentValidation, summary };
 }
 async function createVendorBillFromPurchaseOrders(client, purchaseOrders, parsedInvoice, attachmentId) {
+    const targetCompanyId = await getTargetCompanyId(client);
+    const missingCompanyPoIds = purchaseOrders
+        .filter((order) => extractRelationId(order.company_id) === null)
+        .map((order) => order.id);
+    const verifiedCompanyById = new Map();
+    if (missingCompanyPoIds.length > 0 && typeof client.readRecords === 'function') {
+        const companyRecords = await client
+            .readRecords('purchase.order', missingCompanyPoIds, ['id', 'company_id'])
+            .catch(() => []);
+        for (const record of companyRecords) {
+            verifiedCompanyById.set(record.id, record.company_id);
+        }
+    }
+    for (const order of purchaseOrders) {
+        const poCompanyId = extractRelationId(order.company_id ?? verifiedCompanyById.get(order.id));
+        if (poCompanyId !== null && poCompanyId !== targetCompanyId) {
+            throw new Error(`Refusing to create vendor bill for ${order.name}: Purchase Order belongs to company ${poCompanyId}, expected target company ${targetCompanyId}.`);
+        }
+    }
     const primaryPurchaseOrder = purchaseOrders[0];
     const purchaseOrderNames = purchaseOrders.map((order) => order.name);
     const before = await findVendorBillsForPurchaseOrders(client, purchaseOrderNames);
@@ -2482,7 +2541,11 @@ async function registerPaymentForVendorBill(client, vendorBill, pinNote, parsedI
     };
 }
 async function retryFailedPoBillPayment(client, input) {
-    const domain = [['move_type', '=', 'in_invoice']];
+    const targetCompanyId = await getTargetCompanyId(client);
+    const domain = [
+        ['company_id', '=', targetCompanyId],
+        ['move_type', '=', 'in_invoice'],
+    ];
     if (input.billId) {
         domain.push(['id', '=', input.billId]);
     }
@@ -2560,7 +2623,10 @@ async function retryFailedPoBillPayment(client, input) {
     if (poNames.length > 0) {
         const foundOrders = await client
             .searchReadRecords('purchase.order', {
-            domain: [['name', 'in', poNames]],
+            domain: [
+                ['company_id', '=', targetCompanyId],
+                ['name', 'in', poNames],
+            ],
             fields: ['id', 'name'],
         })
             .catch(() => []);

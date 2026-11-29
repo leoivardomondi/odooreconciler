@@ -146,6 +146,29 @@ interface VendorBillSummary {
   invoice_origin?: string | null;
   amount_total?: number | null;
   amount_residual?: number | null;
+  company_id?: [number, string] | number | false | null;
+}
+
+async function getTargetCompanyId(client: OdooClient): Promise<number> {
+  if (typeof client.getTargetCompanyIdValue === 'function') {
+    return client.getTargetCompanyIdValue();
+  }
+  return 1;
+}
+
+function extractRelationId(value: [number, string] | number | false | null | undefined): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (Array.isArray(value) && typeof value[0] === 'number' && Number.isFinite(value[0])) return value[0];
+  return null;
+}
+
+function isRecordInTargetCompany(
+  record: { company_id?: [number, string] | number | false | null } | null | undefined,
+  targetCompanyId: number,
+): boolean {
+  if (!record) return false;
+  const companyId = extractRelationId(record.company_id);
+  return companyId === null || companyId === targetCompanyId;
 }
 
 interface MailMessageSummary {
@@ -2151,8 +2174,14 @@ export async function findPurchaseOrder(
     return null;
   }
 
+  const targetCompanyId = await getTargetCompanyId(client);
   const orders = await client.searchReadRecords<PurchaseOrderSummary>('purchase.order', {
-    domain: ['|', ['name', '=', value], ['partner_ref', 'ilike', value]],
+    domain: [
+      ['company_id', '=', targetCompanyId],
+      '|',
+      ['name', '=', value],
+      ['partner_ref', 'ilike', value],
+    ],
     fields: [
       'id',
       'name',
@@ -2162,6 +2191,7 @@ export async function findPurchaseOrder(
       'amount_total',
       'amount_untaxed',
       'partner_id',
+      'company_id',
       'currency_id',
       'invoice_status',
       'user_id',
@@ -2171,7 +2201,8 @@ export async function findPurchaseOrder(
     order: 'date_order desc, id desc',
   });
 
-  return orders.length === 1 ? orders[0] : null;
+  const scopedOrders = orders.filter((order) => isRecordInTargetCompany(order, targetCompanyId));
+  return scopedOrders.length === 1 ? scopedOrders[0] : null;
 }
 
 export async function findPurchaseOrderCandidates(
@@ -2250,8 +2281,9 @@ async function loadPurchaseOrderCandidateSearch(
     onlyUnbilled?: boolean;
   } = {},
 ): Promise<PurchaseOrderCandidateSearchContext> {
+  const targetCompanyId = await getTargetCompanyId(client);
   const invoiceDate = parseLooseDate(parsedInvoice.invoiceDate);
-  const domain: unknown[] = [];
+  const domain: unknown[] = [['company_id', '=', targetCompanyId]];
   const hasReadableVendor = Boolean(
     normalizeVendorName(parsedInvoice.vendorName).name || normalizeVendorName(parsedInvoice.filenameVendorHint).name,
   );
@@ -2314,7 +2346,7 @@ async function loadPurchaseOrderCandidateSearch(
     domain.push(['date_order', '>=', from.toISOString().slice(0, 10)], ['date_order', '<=', to.toISOString().slice(0, 10)]);
   }
 
-  const orders = await searchPurchaseOrdersAcrossPages(client, domain, [
+  const rawOrders = await searchPurchaseOrdersAcrossPages(client, domain, [
     'id',
     'name',
     'state',
@@ -2323,6 +2355,7 @@ async function loadPurchaseOrderCandidateSearch(
     'amount_total',
     'amount_untaxed',
     'partner_id',
+    'company_id',
     'currency_id',
     'invoice_status',
     'user_id',
@@ -2330,6 +2363,7 @@ async function loadPurchaseOrderCandidateSearch(
     'invoice_ids',
     'invoice_count',
   ]);
+  const orders = rawOrders.filter((order) => isRecordInTargetCompany(order, targetCompanyId));
 
   const orderIds = orders.map((order) => order.id);
   const processedByPo: Record<number, PoBillProcessedDocumentEntry> = await getLatestPoBillProcessedDocumentsByPurchaseOrderIds(orderIds).catch(() => ({}));
@@ -2498,6 +2532,7 @@ async function refreshPurchaseOrder(
     'amount_total',
     'amount_untaxed',
     'partner_id',
+    'company_id',
     'currency_id',
     'invoice_status',
     'user_id',
@@ -2542,15 +2577,18 @@ async function createUploadAttachment(
 }
 
 async function findVendorBillsForPurchaseOrder(client: OdooClient, purchaseOrderName: string) {
-  return client.searchReadRecords<VendorBillSummary>('account.move', {
+  const targetCompanyId = await getTargetCompanyId(client);
+  const bills = await client.searchReadRecords<VendorBillSummary>('account.move', {
     domain: [
+      ['company_id', '=', targetCompanyId],
       ['move_type', '=', 'in_invoice'],
       ['invoice_origin', '=', purchaseOrderName],
     ],
-    fields: ['id', 'name', 'ref', 'state', 'invoice_date', 'invoice_origin', 'amount_total'],
+    fields: ['id', 'name', 'ref', 'state', 'invoice_date', 'invoice_origin', 'amount_total', 'company_id'],
     limit: 20,
     order: 'id desc',
   });
+  return bills.filter((bill) => isRecordInTargetCompany(bill, targetCompanyId));
 }
 
 async function findVendorBillsForPurchaseOrders(client: OdooClient, purchaseOrderNames: string[]) {
@@ -2585,6 +2623,7 @@ async function findVendorBillEvidence(
     vendorBillName?: string | null;
   },
 ) {
+  const targetCompanyId = await getTargetCompanyId(client);
   if (input.vendorBillId) {
     const records = await client.readRecords<VendorBillSummary>('account.move', [input.vendorBillId], [
       'id',
@@ -2594,14 +2633,18 @@ async function findVendorBillEvidence(
       'invoice_date',
       'invoice_origin',
       'amount_total',
+      'company_id',
     ]).catch(() => []);
-    const record = records.find((bill) => bill.id === input.vendorBillId);
+    const record = records.find((bill) => bill.id === input.vendorBillId && isRecordInTargetCompany(bill, targetCompanyId));
     if (record) {
       return record;
     }
   }
 
-  const domain: unknown[] = [['move_type', '=', 'in_invoice']];
+  const domain: unknown[] = [
+    ['company_id', '=', targetCompanyId],
+    ['move_type', '=', 'in_invoice'],
+  ];
   const alternatives: unknown[] = [];
   if (input.vendorBillName) {
     alternatives.push(['name', '=', input.vendorBillName], ['ref', '=', input.vendorBillName]);
@@ -2625,14 +2668,15 @@ async function findVendorBillEvidence(
 
   const bills = await client.searchReadRecords<VendorBillSummary>('account.move', {
     domain,
-    fields: ['id', 'name', 'ref', 'state', 'invoice_date', 'invoice_origin', 'amount_total'],
+    fields: ['id', 'name', 'ref', 'state', 'invoice_date', 'invoice_origin', 'amount_total', 'company_id'],
     limit: 10,
     order: 'id desc',
   }).catch(() => []);
 
   return bills.find((bill) =>
-    (input.vendorBillName && (bill.name === input.vendorBillName || bill.ref === input.vendorBillName)) ||
-    (input.purchaseOrderName && bill.invoice_origin === input.purchaseOrderName),
+    isRecordInTargetCompany(bill, targetCompanyId) &&
+    ((input.vendorBillName && (bill.name === input.vendorBillName || bill.ref === input.vendorBillName)) ||
+      (input.purchaseOrderName && bill.invoice_origin === input.purchaseOrderName)),
   ) || null;
 }
 
@@ -2948,6 +2992,32 @@ async function createVendorBillFromPurchaseOrders(
   parsedInvoice: PoBillAutomationResult['parsedInvoice'],
   attachmentId?: number,
 ) {
+  const targetCompanyId = await getTargetCompanyId(client);
+  const missingCompanyPoIds = purchaseOrders
+    .filter((order) => extractRelationId(order.company_id) === null)
+    .map((order) => order.id);
+  const verifiedCompanyById = new Map<number, [number, string] | number | false | null | undefined>();
+  if (missingCompanyPoIds.length > 0 && typeof client.readRecords === 'function') {
+    const companyRecords = await client
+      .readRecords<{ id: number; company_id?: [number, string] | number | false | null }>(
+        'purchase.order',
+        missingCompanyPoIds,
+        ['id', 'company_id'],
+      )
+      .catch(() => []);
+    for (const record of companyRecords) {
+      verifiedCompanyById.set(record.id, record.company_id);
+    }
+  }
+  for (const order of purchaseOrders) {
+    const poCompanyId = extractRelationId(order.company_id ?? verifiedCompanyById.get(order.id));
+    if (poCompanyId !== null && poCompanyId !== targetCompanyId) {
+      throw new Error(
+        `Refusing to create vendor bill for ${order.name}: Purchase Order belongs to company ${poCompanyId}, expected target company ${targetCompanyId}.`,
+      );
+    }
+  }
+
   const primaryPurchaseOrder = purchaseOrders[0];
   const purchaseOrderNames = purchaseOrders.map((order) => order.name);
   const before = await findVendorBillsForPurchaseOrders(client, purchaseOrderNames);
@@ -3273,7 +3343,11 @@ export async function retryFailedPoBillPayment(
   paymentState?: string;
   activitiesClosed?: number;
 }> {
-  const domain: unknown[] = [['move_type', '=', 'in_invoice']];
+  const targetCompanyId = await getTargetCompanyId(client);
+  const domain: unknown[] = [
+    ['company_id', '=', targetCompanyId],
+    ['move_type', '=', 'in_invoice'],
+  ];
   if (input.billId) {
     domain.push(['id', '=', input.billId]);
   } else if (input.billName) {
@@ -3369,7 +3443,10 @@ export async function retryFailedPoBillPayment(
   if (poNames.length > 0) {
     const foundOrders = await client
       .searchReadRecords<{ id: number; name: string }>('purchase.order', {
-        domain: [['name', 'in', poNames]],
+        domain: [
+          ['company_id', '=', targetCompanyId],
+          ['name', 'in', poNames],
+        ],
         fields: ['id', 'name'],
       })
       .catch(() => []);

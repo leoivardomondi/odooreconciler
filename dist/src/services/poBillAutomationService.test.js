@@ -357,3 +357,65 @@ function parsedInvoice(overrides = {}) {
     strict_1.default.equal(malformedAi.passed, false);
     strict_1.default.equal(malformedAi.status, 'fail');
 });
+(0, node_test_1.default)('excludes Company 3 (URBAN VIBE 2) POs from candidate matching and explicit PO lookup', async () => {
+    const poDomains = [];
+    const client = {
+        getTargetCompanyIdValue: async () => 1,
+        searchReadRecords: async (model, options) => {
+            if (model === 'res.partner') {
+                return [{ id: 100, name: 'SARADHY ENTERPRISES LTD' }];
+            }
+            if (model === 'purchase.order') {
+                poDomains.push(options.domain || []);
+                return [
+                    {
+                        id: 1486,
+                        name: 'P01487',
+                        state: 'purchase',
+                        date_order: '2026-11-23 14:34:36',
+                        amount_total: 1920,
+                        amount_untaxed: 1655.17,
+                        partner_id: [100, 'SARADHY ENTERPRISES LTD'],
+                        company_id: [3, 'URBAN VIBE 2'],
+                        invoice_status: 'to invoice',
+                    },
+                    {
+                        id: 1490,
+                        name: 'P01490',
+                        state: 'purchase',
+                        date_order: '2026-11-23 15:00:00',
+                        amount_total: 1920,
+                        amount_untaxed: 1655.17,
+                        partner_id: [100, 'SARADHY ENTERPRISES LTD'],
+                        company_id: [1, 'URBAN VIBE INTERIOR DESIGN COMPANY LTD'],
+                        invoice_status: 'to invoice',
+                    },
+                ];
+            }
+            return [];
+        },
+        searchCountRecords: async () => 0,
+    };
+    const candidates = await (0, poBillAutomationService_1.findPurchaseOrderCandidatesForScheduler)(client, parsedInvoice({
+        vendorName: 'SARADHY ENTERPRISES LTD',
+        invoiceDate: '2026-11-23',
+        grandTotal: 1920,
+    }));
+    strict_1.default.equal(poDomains.some((domain) => JSON.stringify(domain).includes('["company_id","=",1]')), true);
+    strict_1.default.deepEqual(candidates.eligibleCandidates.map((c) => c.purchaseOrder.name), ['P01490']);
+    const explicitCompany3Client = {
+        getTargetCompanyIdValue: async () => 1,
+        searchReadRecords: async (_model, options) => {
+            strict_1.default.equal(JSON.stringify(options.domain).includes('["company_id","=",1]'), true);
+            return [
+                {
+                    id: 1486,
+                    name: 'P01487',
+                    company_id: [3, 'URBAN VIBE 2'],
+                },
+            ];
+        },
+    };
+    const found = await (0, poBillAutomationService_1.findPurchaseOrder)(explicitCompany3Client, 'P01487');
+    strict_1.default.equal(found, null);
+});

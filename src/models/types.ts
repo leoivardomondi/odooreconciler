@@ -581,6 +581,7 @@ export interface PurchaseOrderSummary {
   amount_total?: number | null;
   amount_untaxed?: number | null;
   partner_id?: [number, string] | false | null;
+  company_id?: [number, string] | false;
   currency_id?: [number, string] | false | null;
   invoice_status?: string | null;
   user_id?: [number, string] | false | null;
