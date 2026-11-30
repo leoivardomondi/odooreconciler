@@ -215,6 +215,63 @@ export async function parseSupplierInvoice(input: ParseSupplierInvoiceInput): Pr
       );
     }
 
+    const pdfTextIsReadable = looksReadableInvoiceText(pdfTextResult.text);
+    if (!input.alwaysOcr && pdfTextIsReadable) {
+      const normalizedPdfText = normalizeText(pdfTextResult.text);
+      if (normalizedPdfText) {
+        const fastSupplier = detectSupplier(normalizedPdfText);
+        const fastDocType = detectDocumentType(normalizedPdfText);
+        const fastWarnings = [...warnings];
+        const fastContext: ParserContext = {
+          text: normalizedPdfText,
+          pdfText: pdfTextResult.text,
+          ocrText: '',
+          supplierKey: fastSupplier.key,
+          documentType: fastDocType,
+          originalFilename: input.originalFilename,
+          warnings: fastWarnings,
+        };
+        const fastParsed = parseBySupplier(fastContext);
+        let fastInvoice = normalizeInvoiceTotals({
+          ...fastParsed,
+          supplier: fastParsed.supplier || fastSupplier.supplier,
+          invoice_date:
+            fastParsed.invoice_date ||
+            extractDateNear(normalizedPdfText, ['invoice date', 'receipt date', 'date issued', 'date']) ||
+            extractIsoDateFromFilename(input.originalFilename),
+          raw: {
+            ...fastParsed.raw,
+            pdf_text: pdfTextResult.text,
+            ocr_text: '',
+            pages: [{ page_number: 1, text: pdfTextResult.text, ocr_used: false }],
+          },
+        });
+        const fallbackFilenameDate = extractIsoDateFromFilename(input.originalFilename);
+        if (fallbackFilenameDate && fastInvoice.invoice_date) {
+          const fileYear = Number(fallbackFilenameDate.slice(0, 4));
+          const invYear = Number(fastInvoice.invoice_date.slice(0, 4));
+          if (Math.abs(fileYear - invYear) >= 2) {
+            fastInvoice.warnings.push(`Extracted invoice year ${invYear} conflicted significantly with scan filename date ${fallbackFilenameDate}; corrected to filename date.`);
+            fastInvoice.invoice_date = fallbackFilenameDate;
+          }
+        }
+        const hasCoreDigitalFields =
+          Boolean(fastInvoice.supplier && fastInvoice.supplier.trim()) &&
+          Boolean(fastInvoice.invoice_date) &&
+          Boolean(fastInvoice.invoice_number) &&
+          typeof fastInvoice.totals?.amount_due === 'number' &&
+          fastInvoice.totals.amount_due > 0;
+        if (hasCoreDigitalFields) {
+          fastInvoice = {
+            ...fastInvoice,
+            confidence: computeConfidence(fastInvoice),
+            warnings: validateInvoice(fastInvoice),
+          };
+          return fastInvoice;
+        }
+      }
+    }
+
     let ocrText = '';
     let visionFirstAttempted = false;
     let visionFirstFailed = false;
@@ -316,7 +373,7 @@ export async function parseSupplierInvoice(input: ParseSupplierInvoiceInput): Pr
       Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS) ||
       (input.aiConfig?.ocr?.enabled && input.aiConfig.ocr.provider !== 'disabled');
 
-    if ((visionFirstFailed || input.alwaysOcr || !looksReadableInvoiceText(pdfTextResult.text)) && hasActiveOcrEngine) {
+    if (((visionFirstFailed && !pdfTextIsReadable) || input.alwaysOcr || !pdfTextIsReadable) && hasActiveOcrEngine) {
       warnings.push(
         visionFirstFailed
           ? 'Primary end-to-end vision extraction was below threshold or failed, so OCR fallback was started.'

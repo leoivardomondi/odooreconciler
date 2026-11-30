@@ -214,6 +214,60 @@ async function parseSupplierInvoice(input) {
         if (input.aiConfig?.ocr?.enabled && input.aiConfig.ocr.provider !== 'disabled') {
             warnings.push(`OCR fallback configured: ${input.aiConfig.ocr.model || input.aiConfig.ocr.provider} runs only if the primary invoice AI path fails or is below confidence threshold.`);
         }
+        const pdfTextIsReadable = (0, normalizeText_1.looksReadableInvoiceText)(pdfTextResult.text);
+        if (!input.alwaysOcr && pdfTextIsReadable) {
+            const normalizedPdfText = (0, normalizeText_1.normalizeText)(pdfTextResult.text);
+            if (normalizedPdfText) {
+                const fastSupplier = (0, detectSupplier_1.detectSupplier)(normalizedPdfText);
+                const fastDocType = (0, detectDocumentType_1.detectDocumentType)(normalizedPdfText);
+                const fastWarnings = [...warnings];
+                const fastContext = {
+                    text: normalizedPdfText,
+                    pdfText: pdfTextResult.text,
+                    ocrText: '',
+                    supplierKey: fastSupplier.key,
+                    documentType: fastDocType,
+                    originalFilename: input.originalFilename,
+                    warnings: fastWarnings,
+                };
+                const fastParsed = parseBySupplier(fastContext);
+                let fastInvoice = (0, normalizeTotals_1.normalizeInvoiceTotals)({
+                    ...fastParsed,
+                    supplier: fastParsed.supplier || fastSupplier.supplier,
+                    invoice_date: fastParsed.invoice_date ||
+                        (0, extractDates_1.extractDateNear)(normalizedPdfText, ['invoice date', 'receipt date', 'date issued', 'date']) ||
+                        (0, extractDates_1.extractIsoDateFromFilename)(input.originalFilename),
+                    raw: {
+                        ...fastParsed.raw,
+                        pdf_text: pdfTextResult.text,
+                        ocr_text: '',
+                        pages: [{ page_number: 1, text: pdfTextResult.text, ocr_used: false }],
+                    },
+                });
+                const fallbackFilenameDate = (0, extractDates_1.extractIsoDateFromFilename)(input.originalFilename);
+                if (fallbackFilenameDate && fastInvoice.invoice_date) {
+                    const fileYear = Number(fallbackFilenameDate.slice(0, 4));
+                    const invYear = Number(fastInvoice.invoice_date.slice(0, 4));
+                    if (Math.abs(fileYear - invYear) >= 2) {
+                        fastInvoice.warnings.push(`Extracted invoice year ${invYear} conflicted significantly with scan filename date ${fallbackFilenameDate}; corrected to filename date.`);
+                        fastInvoice.invoice_date = fallbackFilenameDate;
+                    }
+                }
+                const hasCoreDigitalFields = Boolean(fastInvoice.supplier && fastInvoice.supplier.trim()) &&
+                    Boolean(fastInvoice.invoice_date) &&
+                    Boolean(fastInvoice.invoice_number) &&
+                    typeof fastInvoice.totals?.amount_due === 'number' &&
+                    fastInvoice.totals.amount_due > 0;
+                if (hasCoreDigitalFields) {
+                    fastInvoice = {
+                        ...fastInvoice,
+                        confidence: (0, confidence_1.computeConfidence)(fastInvoice),
+                        warnings: (0, validateInvoice_1.validateInvoice)(fastInvoice),
+                    };
+                    return fastInvoice;
+                }
+            }
+        }
         let ocrText = '';
         let visionFirstAttempted = false;
         let visionFirstFailed = false;
@@ -300,7 +354,7 @@ async function parseSupplierInvoice(input) {
         const hasActiveOcrEngine = (0, tesseractData_1.isTesseractEnabled)() ||
             Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS) ||
             (input.aiConfig?.ocr?.enabled && input.aiConfig.ocr.provider !== 'disabled');
-        if ((visionFirstFailed || input.alwaysOcr || !(0, normalizeText_1.looksReadableInvoiceText)(pdfTextResult.text)) && hasActiveOcrEngine) {
+        if (((visionFirstFailed && !pdfTextIsReadable) || input.alwaysOcr || !pdfTextIsReadable) && hasActiveOcrEngine) {
             warnings.push(visionFirstFailed
                 ? 'Primary end-to-end vision extraction was below threshold or failed, so OCR fallback was started.'
                 : input.alwaysOcr

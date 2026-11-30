@@ -3651,18 +3651,29 @@ async function runPoBillAutomationInternal(client, input) {
                         addCheck(checks, 'Payment Registration', 'warn', paymentResult.message);
                     }
                 }
-                const evidenceMessageIds = [];
-                for (const order of matchedPurchaseOrders) {
-                    evidenceMessageIds.push(await postVendorBillCreatedEvidence(client, {
+                const createdVendorBill = vendorBill;
+                const [evidenceMessageIds, documentValidation, receiptOutcome, activityOutcome] = await Promise.all([
+                    Promise.all(matchedPurchaseOrders.map((order) => postVendorBillCreatedEvidence(client, {
                         purchaseOrder: order,
                         attachment,
                         uploadAttachmentId,
-                        vendorBill,
-                    }));
-                }
+                        vendorBill: createdVendorBill,
+                    }))),
+                    markSourceDocumentValidated(client, attachment),
+                    Promise.all(matchedPurchaseOrders.map((order) => validatePurchaseOrderReceipts(client, order)))
+                        .then((receiptResults) => ({ ok: true, receiptResults }))
+                        .catch((error) => ({ ok: false, error })),
+                    createPurchaseOrderActivity(client, purchaseOrder, 'PO bill automation completed', [
+                        `Invoice PDF: ${attachment.name}`,
+                        `POs: ${matchedPurchaseOrders.map((order) => order.name).join(', ')}`,
+                        `Vendor bill: ${vendorBill?.name || vendorBill?.id || 'not created'}`,
+                        actionsPending.length > 0 ? `Follow-up: ${actionsPending.join(' ')}` : 'No follow-up pending.',
+                    ])
+                        .then((activityId) => ({ ok: true, activityId }))
+                        .catch((error) => ({ ok: false, error })),
+                ]);
                 actionsTaken.push(`Logged vendor bill evidence on ${matchedPurchaseOrders.map((order) => order.name).join(', ')} chatter as message(s) ${evidenceMessageIds.join(', ')}.`);
                 addCheck(checks, 'Odoo Evidence', 'pass', `PO chatter now records attachment ${attachment.id}, document ${attachment.documentId || 'unknown'}, and vendor bill ${vendorBill.name || vendorBill.id}.`);
-                const documentValidation = await markSourceDocumentValidated(client, attachment);
                 if (documentValidation.marked) {
                     actionsTaken.push(documentValidation.message);
                     addCheck(checks, 'Documents', 'pass', documentValidation.message);
@@ -3671,55 +3682,48 @@ async function runPoBillAutomationInternal(client, input) {
                     actionsPending.push(documentValidation.message);
                     addCheck(checks, 'Documents', 'warn', documentValidation.message);
                 }
+                if (receiptOutcome.ok) {
+                    const receiptResult = {
+                        validated: receiptOutcome.receiptResults.flatMap((result) => result.validated),
+                        skipped: receiptOutcome.receiptResults.flatMap((result) => result.skipped),
+                        pending: receiptOutcome.receiptResults.flatMap((result) => result.pending),
+                    };
+                    if (receiptResult.validated.length > 0) {
+                        actionsTaken.push(`Validated receipt(s): ${receiptResult.validated.map((picking) => picking.name || picking.id).join(', ')}.`);
+                    }
+                    if (receiptResult.skipped.length > 0) {
+                        actionsTaken.push(`Skipped already closed receipt(s): ${receiptResult.skipped.map((picking) => picking.name || picking.id).join(', ')}.`);
+                    }
+                    receiptResult.pending.forEach((message) => actionsPending.push(message));
+                    addCheck(checks, 'Receipts', receiptResult.pending.length === 0 ? 'pass' : 'warn', receiptResult.pending.length === 0
+                        ? 'Linked receipts are validated or already closed.'
+                        : receiptResult.pending.join(' '));
+                }
+                else {
+                    const message = receiptOutcome.error instanceof Error ? receiptOutcome.error.message : 'Unknown receipt validation error.';
+                    addCheck(checks, 'Receipts', 'fail', message);
+                    actionsPending.push(`Receipt validation failed: ${message}`);
+                }
+                if (activityOutcome.ok) {
+                    if (activityOutcome.activityId) {
+                        actionsTaken.push(`Created PO activity ${activityOutcome.activityId} for automation follow-up.`);
+                        addCheck(checks, 'Activity', 'pass', `Activity ${activityOutcome.activityId} was created on ${purchaseOrder.name}.`);
+                    }
+                    else {
+                        actionsTaken.push(`Activity already exists on ${purchaseOrder.name}; skipped duplicate.`);
+                        addCheck(checks, 'Activity', 'pass', `Existing activity on ${purchaseOrder.name} preserved without duplication.`);
+                    }
+                }
+                else {
+                    const message = activityOutcome.error instanceof Error ? activityOutcome.error.message : 'Unknown activity creation error.';
+                    addCheck(checks, 'Activity', 'fail', message);
+                    actionsPending.push(`Activity creation failed: ${message}`);
+                }
             }
             catch (error) {
                 const message = error instanceof Error ? error.message : 'Unknown vendor bill creation error.';
                 addCheck(checks, 'Vendor Bill', 'fail', message);
                 actionsPending.push(`Vendor bill creation failed: ${message}`);
-            }
-            try {
-                const receiptResults = await Promise.all(matchedPurchaseOrders.map((order) => validatePurchaseOrderReceipts(client, order)));
-                const receiptResult = {
-                    validated: receiptResults.flatMap((result) => result.validated),
-                    skipped: receiptResults.flatMap((result) => result.skipped),
-                    pending: receiptResults.flatMap((result) => result.pending),
-                };
-                if (receiptResult.validated.length > 0) {
-                    actionsTaken.push(`Validated receipt(s): ${receiptResult.validated.map((picking) => picking.name || picking.id).join(', ')}.`);
-                }
-                if (receiptResult.skipped.length > 0) {
-                    actionsTaken.push(`Skipped already closed receipt(s): ${receiptResult.skipped.map((picking) => picking.name || picking.id).join(', ')}.`);
-                }
-                receiptResult.pending.forEach((message) => actionsPending.push(message));
-                addCheck(checks, 'Receipts', receiptResult.pending.length === 0 ? 'pass' : 'warn', receiptResult.pending.length === 0
-                    ? 'Linked receipts are validated or already closed.'
-                    : receiptResult.pending.join(' '));
-            }
-            catch (error) {
-                const message = error instanceof Error ? error.message : 'Unknown receipt validation error.';
-                addCheck(checks, 'Receipts', 'fail', message);
-                actionsPending.push(`Receipt validation failed: ${message}`);
-            }
-            try {
-                const activityId = await createPurchaseOrderActivity(client, purchaseOrder, 'PO bill automation completed', [
-                    `Invoice PDF: ${attachment.name}`,
-                    `POs: ${matchedPurchaseOrders.map((order) => order.name).join(', ')}`,
-                    `Vendor bill: ${vendorBill?.name || vendorBill?.id || 'not created'}`,
-                    actionsPending.length > 0 ? `Follow-up: ${actionsPending.join(' ')}` : 'No follow-up pending.',
-                ]);
-                if (activityId) {
-                    actionsTaken.push(`Created PO activity ${activityId} for automation follow-up.`);
-                    addCheck(checks, 'Activity', 'pass', `Activity ${activityId} was created on ${purchaseOrder.name}.`);
-                }
-                else {
-                    actionsTaken.push(`Activity already exists on ${purchaseOrder.name}; skipped duplicate.`);
-                    addCheck(checks, 'Activity', 'pass', `Existing activity on ${purchaseOrder.name} preserved without duplication.`);
-                }
-            }
-            catch (error) {
-                const message = error instanceof Error ? error.message : 'Unknown activity creation error.';
-                addCheck(checks, 'Activity', 'fail', message);
-                actionsPending.push(`Activity creation failed: ${message}`);
             }
             if (vendorBill) {
                 const verification = await verifyPoBillProcessedEvidence(client, {
@@ -3757,18 +3761,21 @@ async function runPoBillAutomationInternal(client, input) {
                     addCheck(checks, 'Processed Marker', 'pass', 'The PDF is now recorded locally after Odoo vendor bill and chatter evidence were verified.');
                 }
             }
-            const emailNotification = await (0, poBillNotificationService_1.sendPoBillSuccessNotification)({
-                client,
-                attachment,
-                purchaseOrders: matchedPurchaseOrders,
-                parsedInvoice,
-                vendorBill,
-                uploadAttachmentId,
-                paymentResult: paymentRegistrationOutcome,
-                eventType: 'full_automation',
-                actionsTaken,
-                actionsPending,
-            });
+            const emailNotification = await Promise.race([
+                (0, poBillNotificationService_1.sendPoBillSuccessNotification)({
+                    client,
+                    attachment,
+                    purchaseOrders: matchedPurchaseOrders,
+                    parsedInvoice,
+                    vendorBill,
+                    uploadAttachmentId,
+                    paymentResult: paymentRegistrationOutcome,
+                    eventType: 'full_automation',
+                    actionsTaken,
+                    actionsPending,
+                }),
+                new Promise((resolve) => setTimeout(() => resolve({ sent: false, message: 'Email notification timed out after 15s; continuing without blocking.' }), 15_000)),
+            ]);
             if (emailNotification.sent) {
                 actionsTaken.push(emailNotification.message);
                 addCheck(checks, 'Email Notification', 'pass', emailNotification.message);
