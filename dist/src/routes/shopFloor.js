@@ -2908,6 +2908,7 @@ router.get('/public/board-logs/status', shopFloorDeviceAuthService_1.requireAuth
             res.json({ ok: true, statuses: [] });
             return;
         }
+        void (0, boardIntakeSyncService_1.retryDueBoardIntakeEntries)().catch(() => undefined);
         const placeholders = rawIds.map(() => '?').join(',');
         const rows = await (0, db_1.queryAll)(`SELECT id, status, reverted_at, reverted_by, matched_at, matched_by, partner_id, customer_name, error_message
         FROM board_intake_queue
@@ -5190,6 +5191,7 @@ router.get('/shop-floor/board-intake/status', async (req, res) => {
             ? req.query.ids.split(',').map((s) => s.trim()).filter(Boolean)
             : [];
         if (rawIds.length > 0) {
+            void (0, boardIntakeSyncService_1.retryDueBoardIntakeEntries)().catch(() => undefined);
             const entries = await Promise.all(rawIds.slice(0, 25).map((id) => (0, repositories_1.getBoardIntakeQueueEntry)(id)));
             res.json({ ok: true, entries: entries.filter(Boolean) });
             return;

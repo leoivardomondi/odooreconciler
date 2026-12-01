@@ -58,9 +58,12 @@ const odooClient_1 = require("./odooClient");
 const boardProductClassifier_1 = require("./boardProductClassifier");
 const poJobSummaryAuditService_1 = require("./poJobSummaryAuditService");
 const boardIntakeEmailNotificationService_1 = require("./boardIntakeEmailNotificationService");
-const AUTO_RETRY_INTERVAL_MS = 2 * 60 * 1000;
+const AUTO_RETRY_INTERVAL_MS = 30 * 1000;
+const BOARD_SYNC_ENTRY_TIMEOUT_MS = 90 * 1000;
+const BOARD_SYNC_BATCH_WATCHDOG_MS = 3 * 60 * 1000;
 let intervalHandle = null;
 let batchPromise = null;
+let batchStartedAt = 0;
 const activeInMemoryBoardSyncIds = new Set();
 let retroactiveReconcileInProgress = false;
 let lastRetroactiveReconcileAt = 0;
@@ -1117,8 +1120,8 @@ async function completeBoardIntakeClientMatchInBackground(input) {
     let matchingMoCount = 0;
     let matchingMOs = [];
     if (entry.status !== 'synced') {
-        // If not yet synced (was waiting for client match), execute full Odoo stock sync and chatter now
-        syncResult = await syncBoardIntakeEntry(input.id).catch((err) => {
+        // If not yet synced (was waiting for client match), execute full Odoo stock sync and chatter now at high priority
+        syncResult = await (0, odooClient_1.runWithOdooPriority)('high', () => syncBoardIntakeEntry(input.id)).catch((err) => {
             console.warn('[BoardIntakeSyncService] Error during sync after matching client:', err);
             return null;
         });
@@ -1292,10 +1295,20 @@ async function matchBoardIntakeToClient(input) {
     });
 }
 async function retryDueBoardIntakeEntries() {
-    if (batchPromise)
-        return batchPromise;
+    if (batchPromise) {
+        // Watchdog: if a previous batch ever hung past 3 minutes, break the deadlock so new retries proceed
+        if (batchStartedAt && Date.now() - batchStartedAt > BOARD_SYNC_BATCH_WATCHDOG_MS) {
+            console.warn('[BoardIntakeSyncService] Batch watchdog tripped after 3m; resetting stalled batchPromise.');
+            batchPromise = null;
+            activeInMemoryBoardSyncIds.clear();
+        }
+        else {
+            return batchPromise;
+        }
+    }
+    batchStartedAt = Date.now();
     batchPromise = (async () => {
-        const due = await (0, repositories_1.getDueBoardIntakeQueueEntries)(5);
+        const due = await (0, repositories_1.getDueBoardIntakeQueueEntries)(15);
         for (const entry of due) {
             if (activeInMemoryBoardSyncIds.has(entry.id)) {
                 continue;
@@ -1303,10 +1316,36 @@ async function retryDueBoardIntakeEntries() {
             if (entry.status === 'processing') {
                 await (0, repositories_1.releaseStaleBoardIntakeQueueEntry)(entry.id);
             }
-            await syncBoardIntakeEntry(entry.id).catch(() => undefined);
+            let timer = null;
+            try {
+                await Promise.race([
+                    (0, odooClient_1.runWithOdooPriority)('high', () => syncBoardIntakeEntry(entry.id)),
+                    new Promise((_, reject) => {
+                        timer = setTimeout(() => reject(new Error(`Board intake sync timed out after ${BOARD_SYNC_ENTRY_TIMEOUT_MS}ms`)), BOARD_SYNC_ENTRY_TIMEOUT_MS);
+                    }),
+                ]);
+            }
+            catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                if (msg.includes('timed out')) {
+                    activeInMemoryBoardSyncIds.delete(entry.id);
+                    await (0, repositories_1.updateBoardIntakeQueueEntry)(entry.id, { status: 'failed', errorMessage: msg }).catch(() => undefined);
+                }
+            }
+            finally {
+                if (timer)
+                    clearTimeout(timer);
+            }
+        }
+        if (due.length >= 15) {
+            // More backlog remains — continue draining promptly
+            setTimeout(() => {
+                void retryDueBoardIntakeEntries().catch(() => undefined);
+            }, 2_000).unref();
         }
     })().finally(() => {
         batchPromise = null;
+        batchStartedAt = 0;
     });
     return batchPromise;
 }
@@ -1360,16 +1399,15 @@ function startBoardIntakeSyncInterval() {
     if (intervalHandle)
         return;
     setTimeout(() => {
-        void (0, odooClient_1.runWithOdooPriority)('background', async () => {
-            await retryDueBoardIntakeEntries();
+        void retryDueBoardIntakeEntries().then(async () => {
             if (!cleanupExecuted && !(0, odooClient_1.isSchedulerRunActive)()) {
                 cleanupExecuted = true;
-                await cleanPreexistingMismatchChatter().catch(() => undefined);
+                await (0, odooClient_1.runWithOdooPriority)('background', () => cleanPreexistingMismatchChatter()).catch(() => undefined);
             }
         }).catch(() => undefined);
-    }, 10_000).unref();
+    }, 5_000).unref();
     intervalHandle = setInterval(() => {
-        void (0, odooClient_1.runWithOdooPriority)('background', () => retryDueBoardIntakeEntries()).catch(() => undefined);
+        void retryDueBoardIntakeEntries().catch(() => undefined);
     }, AUTO_RETRY_INTERVAL_MS);
     intervalHandle.unref();
 }

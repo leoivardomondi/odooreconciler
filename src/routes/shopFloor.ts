@@ -94,6 +94,7 @@ import {
   syncBoardIntakeEntry,
   matchBoardIntakeToClientImmediate,
   completeBoardIntakeClientMatchInBackground,
+  retryDueBoardIntakeEntries,
 } from '../services/boardIntakeSyncService';
 import {
   sendBoardIntakeEmailNotification,
@@ -3408,6 +3409,7 @@ router.get('/public/board-logs/status', requireAuthorizedShopFloorDevice, async 
       res.json({ ok: true, statuses: [] });
       return;
     }
+    void retryDueBoardIntakeEntries().catch(() => undefined);
     const placeholders = rawIds.map(() => '?').join(',');
     const rows = await queryAll<{
       id: string;
@@ -5892,6 +5894,7 @@ router.get('/shop-floor/board-intake/status', async (req: Request, res: Response
       ? req.query.ids.split(',').map((s) => s.trim()).filter(Boolean)
       : [];
     if (rawIds.length > 0) {
+      void retryDueBoardIntakeEntries().catch(() => undefined);
       const entries = await Promise.all(
         rawIds.slice(0, 25).map((id) => getBoardIntakeQueueEntry(id))
       );

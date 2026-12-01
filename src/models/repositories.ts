@@ -5633,7 +5633,7 @@ export async function updateBoardIntakeQueueEntry(id: string, input: {
   isPurchase?: boolean | number;
   purchaseOrderReference?: string | null;
 }) {
-  const retryDelayMinutes = input.status === 'failed' ? 2 : 0;
+  const retryDelayMinutes = input.status === 'failed' ? 1 : 0;
   const sets: string[] = [
     'status = ?',
     'odoo_stock_quantity = COALESCE(?, odoo_stock_quantity)',
@@ -5676,9 +5676,14 @@ export async function matchBoardIntakeQueueEntryClient(input: {
   const now = appDateTime();
   await execute(
     `UPDATE board_intake_queue
-     SET partner_id = ?, customer_name = ?, matched_by = ?, matched_at = ?, updated_at = ?
+     SET partner_id = ?, customer_name = ?, matched_by = ?, matched_at = ?,
+         status = CASE WHEN status = 'synced' THEN 'synced' ELSE 'pending' END,
+         retry_count = CASE WHEN status = 'synced' THEN retry_count ELSE 0 END,
+         next_retry_at = NULL,
+         error_message = NULL,
+         updated_at = CURRENT_TIMESTAMP
      WHERE id = ?`,
-    [input.partnerId, input.customerName, input.matchedBy, now, now, input.id]
+    [input.partnerId, input.customerName, input.matchedBy, now, input.id]
   );
 }
 
@@ -5976,14 +5981,14 @@ export async function claimBoardIntakeQueueEntry(id: string) {
 export async function getDueBoardIntakeQueueEntries(limit = 15) {
   return queryAll<BoardIntakeQueueEntry>(`SELECT * FROM board_intake_queue
     WHERE ((status = 'pending')
-       OR (status = 'failed' AND retry_count < 5 AND (next_retry_at IS NULL OR next_retry_at <= CURRENT_TIMESTAMP))
-       OR (status = 'processing' AND updated_at < ${getDatabaseDialect() === 'mysql' ? 'DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 10 MINUTE)' : "datetime(CURRENT_TIMESTAMP, '-10 minutes')"}))
+       OR (status = 'failed' AND retry_count < 20 AND (next_retry_at IS NULL OR next_retry_at <= CURRENT_TIMESTAMP))
+       OR (status = 'processing' AND updated_at < ${getDatabaseDialect() === 'mysql' ? 'DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 2 MINUTE)' : "datetime(CURRENT_TIMESTAMP, '-2 minutes')"}))
       AND partner_id > 0
       AND customer_name != 'Pending Client Matching'
     ORDER BY 
-      CASE WHEN status = 'pending' THEN 0 ELSE 1 END ASC,
-      created_at DESC
-    LIMIT ?`, [Math.max(1, Math.min(20, limit))]);
+      CASE WHEN status = 'pending' THEN 0 WHEN status = 'processing' THEN 1 ELSE 2 END ASC,
+      created_at ASC
+    LIMIT ?`, [Math.max(1, Math.min(25, limit))]);
 }
 
 export async function releaseStaleBoardIntakeQueueEntry(id: string) {

@@ -4213,7 +4213,7 @@ async function createBoardIntakeQueueEntry(input) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`, [input.id, input.productId, input.productName, input.partnerId, input.customerName, input.quantity, input.actorName, input.actorEmail || null, input.vehicleRegistration || null, arrivalDate, input.arrivalTime || null, input.gate || null, isPurchase, purchaseOrderReference, noBackorder, now, now]);
 }
 async function updateBoardIntakeQueueEntry(id, input) {
-    const retryDelayMinutes = input.status === 'failed' ? 2 : 0;
+    const retryDelayMinutes = input.status === 'failed' ? 1 : 0;
     const sets = [
         'status = ?',
         'odoo_stock_quantity = COALESCE(?, odoo_stock_quantity)',
@@ -4246,8 +4246,13 @@ async function matchBoardIntakeQueueEntryClient(input) {
     await (0, db_1.execute)(`ALTER TABLE board_intake_queue ADD COLUMN matched_by VARCHAR(255) NULL`).catch(() => { });
     const now = (0, dateTime_1.appDateTime)();
     await (0, db_1.execute)(`UPDATE board_intake_queue
-     SET partner_id = ?, customer_name = ?, matched_by = ?, matched_at = ?, updated_at = ?
-     WHERE id = ?`, [input.partnerId, input.customerName, input.matchedBy, now, now, input.id]);
+     SET partner_id = ?, customer_name = ?, matched_by = ?, matched_at = ?,
+         status = CASE WHEN status = 'synced' THEN 'synced' ELSE 'pending' END,
+         retry_count = CASE WHEN status = 'synced' THEN retry_count ELSE 0 END,
+         next_retry_at = NULL,
+         error_message = NULL,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = ?`, [input.partnerId, input.customerName, input.matchedBy, now, input.id]);
 }
 function buildBoardIntakeDateCondition(filterDate) {
     if (!filterDate || filterDate === 'all') {
@@ -4452,14 +4457,14 @@ async function claimBoardIntakeQueueEntry(id) {
 async function getDueBoardIntakeQueueEntries(limit = 15) {
     return (0, db_1.queryAll)(`SELECT * FROM board_intake_queue
     WHERE ((status = 'pending')
-       OR (status = 'failed' AND retry_count < 5 AND (next_retry_at IS NULL OR next_retry_at <= CURRENT_TIMESTAMP))
-       OR (status = 'processing' AND updated_at < ${(0, db_1.getDatabaseDialect)() === 'mysql' ? 'DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 10 MINUTE)' : "datetime(CURRENT_TIMESTAMP, '-10 minutes')"}))
+       OR (status = 'failed' AND retry_count < 20 AND (next_retry_at IS NULL OR next_retry_at <= CURRENT_TIMESTAMP))
+       OR (status = 'processing' AND updated_at < ${(0, db_1.getDatabaseDialect)() === 'mysql' ? 'DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 2 MINUTE)' : "datetime(CURRENT_TIMESTAMP, '-2 minutes')"}))
       AND partner_id > 0
       AND customer_name != 'Pending Client Matching'
     ORDER BY 
-      CASE WHEN status = 'pending' THEN 0 ELSE 1 END ASC,
-      created_at DESC
-    LIMIT ?`, [Math.max(1, Math.min(20, limit))]);
+      CASE WHEN status = 'pending' THEN 0 WHEN status = 'processing' THEN 1 ELSE 2 END ASC,
+      created_at ASC
+    LIMIT ?`, [Math.max(1, Math.min(25, limit))]);
 }
 async function releaseStaleBoardIntakeQueueEntry(id) {
     await (0, db_1.execute)(`UPDATE board_intake_queue SET status = 'failed', next_retry_at = CURRENT_TIMESTAMP,
