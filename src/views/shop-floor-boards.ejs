@@ -1614,7 +1614,7 @@
                   aria-hidden="true">
                   <div class="modal-dialog modal-dialog-centered">
                     <div class="modal-content shadow border-0 rounded-4">
-                      <form id="matchClientForm" method="post" action="" data-no-loading="true">
+                      <form id="matchClientForm" method="post" action="" data-no-loading="true" novalidate onsubmit="return false;">
                           <input type="hidden" name="_csrf" value="<%= csrfToken || '' %>">
                           <div class="modal-header border-bottom-0 pb-0 pt-4 px-4">
                             <div>
@@ -1674,8 +1674,8 @@
                           <div class="modal-footer border-top-0 pt-0 pb-4 px-4">
                             <button type="button" class="btn btn-secondary rounded-pill px-3"
                               data-bs-dismiss="modal">Cancel</button>
-                            <button type="submit" class="btn btn-primary rounded-pill px-4 fw-semibold"
-                              id="btnSubmitMatchClient">
+                            <button type="button" class="btn btn-primary rounded-pill px-4 fw-semibold"
+                              id="btnSubmitMatchClient" data-no-loading="true">
                               <span class="spinner-border spinner-border-sm d-none me-1" id="matchClientSpinner"
                                 role="status"></span>
                               <span id="matchClientBtnText">Confirm &amp; Match</span>
@@ -2714,9 +2714,17 @@
 
         // Handle match client form submission immediately (Odoo sync continues in background)
         var matchClientForm = document.getElementById('matchClientForm');
+        var btnSubmitMatchClient = document.getElementById('btnSubmitMatchClient');
         if (matchClientForm) {
-          matchClientForm.addEventListener('submit', function (e) {
-            e.preventDefault();
+          var handleMatchClientBackgroundSubmit = function (e) {
+            if (e) {
+              e.preventDefault();
+              e.stopPropagation();
+              if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+            }
+            if (typeof window.hideAppLoading === 'function') {
+              window.hideAppLoading();
+            }
             var matchPartnerId = document.getElementById('matchPartnerId');
             var matchPartnerSearch = document.getElementById('matchPartnerSearch');
             var matchPartnerName = document.getElementById('matchPartnerName');
@@ -2749,7 +2757,7 @@
             // 1. Close modal right away — zero UI blocking for the operator
             var modalEl = document.getElementById('matchClientModal');
             if (modalEl && window.bootstrap && window.bootstrap.Modal) {
-              var modal = window.bootstrap.Modal.getInstance(modalEl);
+              var modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
               if (modal) modal.hide();
             }
             if (btnSubmit) {
@@ -2863,7 +2871,11 @@
                 alertContainer.innerHTML = '<div class="small"><strong>Match Error:</strong> ' + escapeHtml(err.message || 'Failed to match client to board log.') + '</div><button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>';
               }
             });
-          });
+          };
+          matchClientForm.addEventListener('submit', handleMatchClientBackgroundSubmit);
+          if (btnSubmitMatchClient) {
+            btnSubmitMatchClient.addEventListener('click', handleMatchClientBackgroundSubmit);
+          }
         }
     
     var qtyInput = document.getElementById('intakeQty');

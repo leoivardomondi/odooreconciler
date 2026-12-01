@@ -455,7 +455,7 @@
         aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
           <div class="modal-content shadow border-0 rounded-4">
-              <form id="publicMatchClientForm" method="post" action="" data-no-loading="true">
+              <form id="publicMatchClientForm" method="post" action="" data-no-loading="true" novalidate onsubmit="return false;">
                 <div class="modal-header border-bottom-0 pb-0 pt-4 px-4">
                   <div>
                     <h5 class="modal-title fw-bold text-dark" id="publicMatchClientModalLabel">🔗 Match Board Log to
@@ -533,8 +533,8 @@
                 <div class="modal-footer border-top-0 pt-0 pb-4 px-4">
                   <button type="button" class="btn btn-secondary rounded-pill px-3"
                     data-bs-dismiss="modal">Cancel</button>
-                  <button type="submit" class="btn btn-primary rounded-pill px-4 fw-semibold"
-                    id="btnSubmitPublicMatchClient">
+                  <button type="button" class="btn btn-primary rounded-pill px-4 fw-semibold"
+                    id="btnSubmitPublicMatchClient" data-no-loading="true">
                     <span class="spinner-border spinner-border-sm d-none me-1" id="publicMatchSpinner"
                       role="status"></span>
                     Confirm &amp; Match
@@ -922,10 +922,17 @@
             }
           });
 
-          // Handle Match Form Submission
+          // Handle Match Form Submission in background (never blocks UI or triggers page submit)
           if (matchForm) {
-            matchForm.addEventListener('submit', async function (e) {
-              e.preventDefault();
+            const handlePublicMatchSubmit = async function (e) {
+              if (e) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+              }
+              if (typeof window.hideAppLoading === 'function') {
+                window.hideAppLoading();
+              }
               const partnerId = partnerIdInput ? partnerIdInput.value : '';
               const partnerName = partnerNameInput ? partnerNameInput.value : '';
               const pin = pinInput ? pinInput.value.trim() : '';
@@ -947,9 +954,91 @@
                 return;
               }
 
-              if (submitBtn) submitBtn.disabled = true;
-              if (spinner) spinner.classList.remove('d-none');
+              const targetIntakeId = activeMatchIntakeId;
               if (matchAlert) matchAlert.classList.add('d-none');
+
+              // Close modal immediately and update card optimistically; sync runs in background
+              if (matchModalEl && window.bootstrap && window.bootstrap.Modal) {
+                const modal = window.bootstrap.Modal.getOrCreateInstance(matchModalEl);
+                if (modal) modal.hide();
+              }
+              if (submitBtn) submitBtn.disabled = false;
+              if (spinner) spinner.classList.add('d-none');
+
+              const card = document.querySelector(`.board-log-entry-card[data-entry-id="${targetIntakeId}"]`);
+              const originalCardHtml = card ? card.innerHTML : null;
+              const originalBorderLeft = card ? card.style.borderLeft : '';
+              const originalSupply = card ? card.getAttribute('data-supply') : '';
+              const originalClient = card ? card.getAttribute('data-client') : '';
+
+              if (card) {
+                card.style.setProperty('border-left', '4.5px solid #059669', 'important');
+                card.setAttribute('data-supply', 'client');
+                card.setAttribute('data-client', partnerName.toLowerCase());
+
+                const pendingBadge = card.querySelector('.badge.border-warning');
+                if (pendingBadge) {
+                  pendingBadge.className = 'badge text-white border-0 shadow-sm rounded-pill';
+                  pendingBadge.style.backgroundColor = '#059669';
+                  pendingBadge.style.fontSize = '0.72rem';
+                  pendingBadge.style.fontWeight = '700';
+                  pendingBadge.title = 'Client Supplied Boards (Customer Provided)';
+                  pendingBadge.textContent = '📦 CLIENT SUPPLY';
+                }
+
+                const clientWarningText = card.querySelector('.fw-bold.text-warning-emphasis');
+                if (clientWarningText) {
+                  const matchedSpan = document.createElement('span');
+                  matchedSpan.className = 'badge bg-info-subtle text-info-emphasis border border-info-subtle px-2 py-0.5 ms-1 public-matched-by-badge';
+                  matchedSpan.style.fontSize = '0.70rem';
+                  matchedSpan.textContent = 'Matching in background...';
+
+                  const clientSpan = document.createElement('span');
+                  clientSpan.className = 'fw-bold';
+                  clientSpan.style.color = '#0f172a';
+                  clientSpan.textContent = partnerName;
+
+                  const supplyTypeSpan = document.createElement('span');
+                  supplyTypeSpan.className = 'badge bg-light text-success border border-success-subtle px-1.5 py-0.5 ms-1';
+                  supplyTypeSpan.style.fontSize = '0.68rem';
+                  supplyTypeSpan.style.fontWeight = '600';
+                  supplyTypeSpan.textContent = "Customer's Own Material";
+
+                  const container = clientWarningText.parentElement;
+                  container.insertBefore(clientSpan, clientWarningText);
+                  container.insertBefore(supplyTypeSpan, clientWarningText);
+                  container.insertBefore(matchedSpan, clientWarningText);
+                  clientWarningText.remove();
+                }
+
+                const statusBadge = card.querySelector('[data-board-log-status]');
+                if (statusBadge) {
+                  statusBadge.className = 'badge bg-warning-subtle text-warning-emphasis border border-warning-subtle rounded-pill fw-semibold px-2.5 py-1';
+                  statusBadge.textContent = '⏳ Syncing';
+                }
+
+                const matchBtn = card.querySelector('.btn-open-match-modal');
+                if (matchBtn) matchBtn.remove();
+              }
+
+              const showPublicToast = function (text, isError) {
+                const toastWrap = document.createElement('div');
+                toastWrap.className = 'position-fixed bottom-0 end-0 p-3';
+                toastWrap.style.zIndex = '1090';
+                toastWrap.innerHTML = `
+            <div class="toast align-items-center ${isError ? 'text-bg-danger' : 'text-bg-success'} border-0 show shadow-lg" role="alert">
+              <div class="d-flex">
+                <div class="toast-body fw-medium py-2.5 px-3"></div>
+                <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
+              </div>
+            </div>`;
+                const bodyEl = toastWrap.querySelector('.toast-body');
+                if (bodyEl) bodyEl.textContent = text;
+                document.body.appendChild(toastWrap);
+                setTimeout(() => toastWrap.remove(), 5000);
+              };
+
+              showPublicToast('✓ Client matched to ' + partnerName + '. Syncing to Odoo in the background...', false);
 
               try {
                 const response = await fetch('/public/board-logs/match-client', {
@@ -959,63 +1048,23 @@
                     'Accept': 'application/json',
                   },
                   body: JSON.stringify({
-                    id: activeMatchIntakeId,
+                    id: targetIntakeId,
                     partner_id: Number(partnerId),
                     partner_name: partnerName,
                     pin: pin,
                   }),
                 });
 
-                const data = await response.json();
+                const data = await response.json().catch(() => ({}));
                 if (!response.ok || !data.ok) {
                   throw new Error(data.error || 'Failed to match client. Please check your PIN.');
                 }
 
-                // Update card in DOM
-                const card = document.querySelector(`.board-log-entry-card[data-entry-id="${activeMatchIntakeId}"]`);
                 if (card) {
-                  card.style.setProperty('border-left', '4.5px solid #059669', 'important');
-                  card.setAttribute('data-supply', 'client');
-                  card.setAttribute('data-client', (data.customerName || partnerName).toLowerCase());
-
-                  // 1. Update supply badge
-                  const pendingBadge = card.querySelector('.badge.border-warning');
-                  if (pendingBadge) {
-                    pendingBadge.className = 'badge text-white border-0 shadow-sm rounded-pill';
-                    pendingBadge.style.backgroundColor = '#059669 !important';
-                    pendingBadge.style.fontSize = '0.72rem';
-                    pendingBadge.style.fontWeight = '700';
-                    pendingBadge.title = 'Client Supplied Boards (Customer Provided)';
-                    pendingBadge.textContent = '📦 CLIENT SUPPLY';
-                  }
-
-                  // 2. Update line 2 text
-                  const clientWarningText = card.querySelector('.fw-bold.text-warning-emphasis');
-                  if (clientWarningText) {
-                    const matchedSpan = document.createElement('span');
-                    matchedSpan.className = 'badge bg-info-subtle text-info-emphasis border border-info-subtle px-2 py-0.5 ms-1';
-                    matchedSpan.style.fontSize = '0.70rem';
+                  const matchedSpan = card.querySelector('.public-matched-by-badge');
+                  if (matchedSpan) {
                     matchedSpan.textContent = 'Matched by ' + (data.matchedBy || 'Operator');
-
-                    const clientSpan = document.createElement('span');
-                    clientSpan.className = 'fw-bold';
-                    clientSpan.style.color = '#0f172a';
-                    clientSpan.textContent = data.customerName || partnerName;
-
-                    const supplyTypeSpan = document.createElement('span');
-                    supplyTypeSpan.className = 'badge bg-light text-success border border-success-subtle px-1.5 py-0.5 ms-1';
-                    supplyTypeSpan.style.fontSize = '0.68rem';
-                    supplyTypeSpan.style.fontWeight = '600';
-                    supplyTypeSpan.textContent = "Customer's Own Material";
-
-                    const container = clientWarningText.parentElement;
-                    container.insertBefore(clientSpan, clientWarningText);
-                    container.insertBefore(supplyTypeSpan, clientWarningText);
-                    container.insertBefore(matchedSpan, clientWarningText);
-                    clientWarningText.remove();
                   }
-
-                  // 3. Update status badge (synced immediately or syncing in background)
                   const statusBadge = card.querySelector('[data-board-log-status]');
                   if (statusBadge) {
                     if (data.status === 'synced') {
@@ -1027,43 +1076,22 @@
                       initPublicStatusPolling();
                     }
                   }
-
-                  // 4. Remove Match Client button
-                  const matchBtn = card.querySelector('.btn-open-match-modal');
-                  if (matchBtn) matchBtn.remove();
                 }
-
-                // Close modal
-                if (matchModalEl && window.bootstrap && window.bootstrap.Modal) {
-                  const modal = window.bootstrap.Modal.getInstance(matchModalEl);
-                  if (modal) modal.hide();
-                }
-
-                // Show floating success toast
-                const alertContainer = document.createElement('div');
-                alertContainer.className = 'position-fixed bottom-0 end-0 p-3';
-                alertContainer.style.zIndex = '1090';
-                alertContainer.innerHTML = `
-            <div class="toast align-items-center text-bg-success border-0 show shadow-lg" role="alert">
-              <div class="d-flex">
-                <div class="toast-body fw-medium py-2.5 px-3">
-                  ${data.message || 'Board log matched successfully!'}
-                </div>
-                <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
-              </div>
-            </div>`;
-                document.body.appendChild(alertContainer);
-                setTimeout(() => alertContainer.remove(), 5000);
               } catch (err) {
-                if (matchAlert) {
-                  matchAlert.textContent = err instanceof Error ? err.message : 'An error occurred while matching the client.';
-                  matchAlert.classList.remove('d-none');
+                // Roll back optimistic card update if PIN/server rejected the match
+                if (card && originalCardHtml !== null) {
+                  card.innerHTML = originalCardHtml;
+                  card.style.borderLeft = originalBorderLeft;
+                  if (originalSupply) card.setAttribute('data-supply', originalSupply);
+                  if (originalClient) card.setAttribute('data-client', originalClient);
                 }
-              } finally {
-                if (submitBtn) submitBtn.disabled = false;
-                if (spinner) spinner.classList.add('d-none');
+                showPublicToast(err instanceof Error ? err.message : 'An error occurred while matching the client.', true);
               }
-            });
+            };
+            matchForm.addEventListener('submit', handlePublicMatchSubmit);
+            if (submitBtn) {
+              submitBtn.addEventListener('click', handlePublicMatchSubmit);
+            }
           }
 
           // Live polling for cards currently in "Syncing" state
