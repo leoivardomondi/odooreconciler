@@ -1244,6 +1244,9 @@ function setupExpectedBoardAlertNotifications() {
         return;
       }
 
+      if (typeof window.playAppSound === 'function') {
+        window.playAppSound('new_board_log');
+      }
       await showExpectedBoardNotification(newAlerts[0], newAlerts.length);
     } catch (_error) {
       // The next poll will retry.
@@ -1290,6 +1293,9 @@ function setupHourlyShopFloorTaskNotifications() {
         renotify: true,
         data: { url: first.url || '/shop-floor?refresh=true' },
       };
+      if (typeof window.playAppSound === 'function') {
+        window.playAppSound('new_job');
+      }
       if ('serviceWorker' in navigator) {
         const registration = await navigator.serviceWorker.ready;
         await registration.showNotification(first.title || 'Shop-floor tasks pending', options);
@@ -1330,6 +1336,7 @@ setupHourlyShopFloorTaskNotifications();
 setupOperatorActionPopups();
 setupConfirmDialogs();
 setupPopupErrors();
+setupNotificationSounds();
 
 if ('serviceWorker' in navigator && !document.querySelector('meta[name="pwa-skip-root-sw"]')) {
   window.addEventListener('load', () => {
@@ -1420,6 +1427,15 @@ function appNotify(message, options) {
   stack.appendChild(toast);
   while (stack.children.length > 5) {
     stack.firstElementChild.remove();
+  }
+  if (!opts.silent && typeof window.playAppSound === 'function') {
+    if (opts.sound) {
+      window.playAppSound(opts.sound);
+    } else if (type === 'success') {
+      window.playAppSound('success');
+    } else if (type === 'warning' && /check[\s-]?out/i.test(text + ' ' + title)) {
+      window.playAppSound('forgotten_checkout');
+    }
   }
 }
 
@@ -1618,6 +1634,17 @@ function setupOperatorActionPopups() {
 
     writeRotationState(popup.id);
 
+    if (typeof window.playAppSound === 'function') {
+      var pid = String(popup.id || '').toLowerCase();
+      if (pid.includes('checkout') || pid.includes('check_out') || pid.includes('attendance')) {
+        window.playAppSound('forgotten_checkout');
+      } else if (pid.includes('board')) {
+        window.playAppSound('new_board_log');
+      } else {
+        window.playAppSound('new_job');
+      }
+    }
+
     var tone = ['warning', 'danger', 'primary'].includes(popup.tone) ? popup.tone : 'primary';
     var ctaClass = tone === 'danger'
       ? 'btn btn-danger fw-bold rounded-pill px-4'
@@ -1797,4 +1824,216 @@ function setupOperatorActionPopups() {
       maybeShowNextPopup('return');
     }, 600);
   });
+}
+
+// ─── Web Audio Notification Sounds ────────────────────────────────────
+// Synthesized, zero-dependency notification chimes for:
+// - 'success': successful submissions (board logs, client match, check-in/out, work orders)
+// - 'new_job': new manufacturing/work order or task alert
+// - 'new_board_log': new board intake log or stock-needed alert
+// - 'forgotten_checkout': missing/forgotten attendance check-out warning
+function setupNotificationSounds() {
+  var MUTE_STORAGE_KEY = 'uv_notification_sounds_muted_v1';
+  var SEEN_BOARD_LOGS_KEY = 'uv_seen_board_log_ids_v1';
+  var SEEN_JOBS_KEY = 'uv_seen_job_ids_v1';
+  var audioCtx = null;
+  var pendingSoundKind = null;
+  var lastPlayedByKind = {};
+
+  function isMuted() {
+    try {
+      return window.localStorage.getItem(MUTE_STORAGE_KEY) === 'true';
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function setMuted(muted) {
+    try {
+      window.localStorage.setItem(MUTE_STORAGE_KEY, muted ? 'true' : 'false');
+    } catch (_err) {
+      // ignore
+    }
+  }
+
+  function getAudioContext() {
+    if (audioCtx) return audioCtx;
+    var Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    try {
+      audioCtx = new Ctx();
+      return audioCtx;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function playToneSequence(ctx, notes) {
+    var baseTime = ctx.currentTime + 0.01;
+    notes.forEach(function (n) {
+      var osc = ctx.createOscillator();
+      var gain = ctx.createGain();
+      osc.type = n.type || 'sine';
+      osc.frequency.setValueAtTime(n.freq, baseTime + n.start);
+
+      var peak = typeof n.gain === 'number' ? n.gain : 0.16;
+      var tStart = baseTime + n.start;
+      var tEnd = tStart + n.duration;
+      gain.gain.setValueAtTime(0.0001, tStart);
+      gain.gain.exponentialRampToValueAtTime(peak, tStart + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(tStart);
+      osc.stop(tEnd + 0.02);
+    });
+  }
+
+  var PATTERNS = {
+    // Cheerful ascending triad chime (C5 -> E5 -> G5)
+    success: [
+      { freq: 523.25, start: 0.0, duration: 0.11, type: 'triangle', gain: 0.16 },
+      { freq: 659.25, start: 0.09, duration: 0.12, type: 'triangle', gain: 0.16 },
+      { freq: 783.99, start: 0.18, duration: 0.22, type: 'sine', gain: 0.18 },
+    ],
+    // Crisp upbeat double-ding (E5 -> A5)
+    new_job: [
+      { freq: 659.25, start: 0.0, duration: 0.14, type: 'sine', gain: 0.18 },
+      { freq: 880.0, start: 0.14, duration: 0.26, type: 'sine', gain: 0.2 },
+    ],
+    // Warm two-note marimba chime (D5 -> G5)
+    new_board_log: [
+      { freq: 587.33, start: 0.0, duration: 0.13, type: 'triangle', gain: 0.18 },
+      { freq: 783.99, start: 0.13, duration: 0.24, type: 'triangle', gain: 0.18 },
+    ],
+    // Gentle attention-getting alert pulse (A4 -> F4 -> A4)
+    forgotten_checkout: [
+      { freq: 440.0, start: 0.0, duration: 0.16, type: 'triangle', gain: 0.19 },
+      { freq: 349.23, start: 0.18, duration: 0.16, type: 'triangle', gain: 0.19 },
+      { freq: 440.0, start: 0.36, duration: 0.24, type: 'triangle', gain: 0.19 },
+    ],
+  };
+
+  function playAppSound(kind) {
+    if (isMuted()) return false;
+    var soundKey = PATTERNS[kind] ? kind : 'success';
+    var now = Date.now();
+    if (lastPlayedByKind[soundKey] && now - lastPlayedByKind[soundKey] < 900) {
+      return false;
+    }
+
+    var ctx = getAudioContext();
+    if (!ctx) return false;
+
+    if (ctx.state === 'suspended') {
+      pendingSoundKind = soundKey;
+      ctx.resume().then(function () {
+        if (ctx.state === 'running' && pendingSoundKind) {
+          var queued = pendingSoundKind;
+          pendingSoundKind = null;
+          lastPlayedByKind[queued] = Date.now();
+          playToneSequence(ctx, PATTERNS[queued]);
+        }
+      }).catch(function () {
+        // Will play automatically on first user tap/click via unlockAudio
+      });
+      return false;
+    }
+
+    lastPlayedByKind[soundKey] = now;
+    playToneSequence(ctx, PATTERNS[soundKey]);
+    return true;
+  }
+
+  function unlockAudio() {
+    var ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().then(function () {
+        if (pendingSoundKind && ctx.state === 'running') {
+          var queued = pendingSoundKind;
+          pendingSoundKind = null;
+          playAppSound(queued);
+        }
+      }).catch(function () {
+        // ignore
+      });
+    } else if (pendingSoundKind) {
+      var queued = pendingSoundKind;
+      pendingSoundKind = null;
+      playAppSound(queued);
+    }
+  }
+
+  ['pointerdown', 'keydown', 'touchstart'].forEach(function (evt) {
+    window.addEventListener(evt, unlockAudio, { passive: true });
+  });
+
+  window.playAppSound = playAppSound;
+  window.appSounds = {
+    play: playAppSound,
+    isMuted: isMuted,
+    setMuted: setMuted,
+  };
+
+  // Detect page-load triggers (successful redirect, forgotten checkout banner, new board logs, new jobs)
+  window.setTimeout(function () {
+    try {
+      var params = new URLSearchParams(window.location.search || '');
+      var hasSuccessFlash =
+        Boolean(params.get('message') || params.get('success')) ||
+        Boolean(document.querySelector('.alert-success:not(.d-none)'));
+
+      var hasForgottenCheckout = Boolean(
+        document.querySelector('[data-i18n="failed_checkout_title"], [data-forgotten-checkout="true"]'),
+      );
+
+      if (hasForgottenCheckout) {
+        playAppSound('forgotten_checkout');
+      } else if (hasSuccessFlash) {
+        playAppSound('success');
+      }
+
+      // Detect newly arrived board logs on board pages
+      var boardIdEls = document.querySelectorAll('[data-board-log-id], [data-intake-id]');
+      if (boardIdEls.length > 0) {
+        var currentBoardIds = [];
+        boardIdEls.forEach(function (el) {
+          var id = el.getAttribute('data-board-log-id') || el.getAttribute('data-intake-id');
+          if (id) currentBoardIds.push(String(id));
+        });
+        var prevBoardsRaw = window.sessionStorage.getItem(SEEN_BOARD_LOGS_KEY);
+        if (prevBoardsRaw) {
+          var prevBoards = new Set(JSON.parse(prevBoardsRaw));
+          var hasNewBoard = currentBoardIds.some(function (id) { return !prevBoards.has(id); });
+          if (hasNewBoard && !hasSuccessFlash) {
+            playAppSound('new_board_log');
+          }
+        }
+        window.sessionStorage.setItem(SEEN_BOARD_LOGS_KEY, JSON.stringify(currentBoardIds.slice(0, 200)));
+      }
+
+      // Detect newly arrived jobs / work orders on shop-floor pages
+      var jobIdEls = document.querySelectorAll('[data-wo-id], [data-mo-id]');
+      if (jobIdEls.length > 0) {
+        var currentJobIds = [];
+        jobIdEls.forEach(function (el) {
+          var id = el.getAttribute('data-wo-id') || el.getAttribute('data-mo-id');
+          if (id) currentJobIds.push(String(id));
+        });
+        var prevJobsRaw = window.sessionStorage.getItem(SEEN_JOBS_KEY);
+        if (prevJobsRaw) {
+          var prevJobs = new Set(JSON.parse(prevJobsRaw));
+          var hasNewJob = currentJobIds.some(function (id) { return !prevJobs.has(id); });
+          if (hasNewJob && !hasSuccessFlash && !hasForgottenCheckout) {
+            playAppSound('new_job');
+          }
+        }
+        window.sessionStorage.setItem(SEEN_JOBS_KEY, JSON.stringify(currentJobIds.slice(0, 200)));
+      }
+    } catch (_err) {
+      // Non-fatal
+    }
+  }, 350);
 }

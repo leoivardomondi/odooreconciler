@@ -1149,6 +1149,9 @@
       if (toastEl) {
         toastEl.style.backgroundColor = isError ? '#dc3545' : '#714B67';
       }
+      if (!isError && typeof window.playAppSound === 'function') {
+        window.playAppSound('success');
+      }
       toast.show();
     }
 

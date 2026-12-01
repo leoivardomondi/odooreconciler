@@ -2164,6 +2164,9 @@
     if (!toast) return;
     toast.textContent = message;
     toast.classList.remove('d-none');
+    if (typeof window.playAppSound === 'function') {
+      window.playAppSound('success');
+    }
     window.clearTimeout(showToast.timer);
     showToast.timer = window.setTimeout(function() { toast.classList.add('d-none'); }, 5000);
   }
