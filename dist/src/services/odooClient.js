@@ -58,9 +58,9 @@ function setSchedulerRunActive(active) {
 const odooPriorityStorage = new node_async_hooks_1.AsyncLocalStorage();
 /**
  * Operating / work hours in EAT (Africa/Nairobi by default):
- * - Mon–Fri: 07:00–19:00 EAT
- * - Sat:     08:00–15:00 EAT
- * - Sun & outside those hours: off-hours / night EAT
+ * - Mon–Fri: 08:00–17:00 EAT (8am to 5pm)
+ * - Sat:     08:00–15:00 EAT (8am to 3pm)
+ * - Sun & outside those hours (5pm–8am EAT): off-hours / night EAT
  */
 function isEatWorkHours(now = new Date(), timeZone = env_1.env.APP_TIMEZONE || 'Africa/Nairobi') {
     const parts = new Intl.DateTimeFormat('en-GB', {
@@ -74,7 +74,7 @@ function isEatWorkHours(now = new Date(), timeZone = env_1.env.APP_TIMEZONE || '
     const hour = Number(parts.find((part) => part.type === 'hour')?.value || 0);
     if (weekday === 'Sun')
         return false;
-    return weekday === 'Sat' ? hour >= 8 && hour < 15 : hour >= 7 && hour < 19;
+    return weekday === 'Sat' ? hour >= 8 && hour < 15 : hour >= 8 && hour < 17;
 }
 /**
  * Resolve scheduled Odoo RPC priority based on EAT work hours vs nighttime:

@@ -5,20 +5,20 @@ import { getBoardIntakeEntryPriority } from '../src/services/boardIntakeSyncServ
 
 const EAT = 'Africa/Nairobi';
 
-test('EAT work hours: Mon-Fri 07:00-18:59 EAT are work hours', () => {
-  // Wednesday 2026-12-02 07:00 EAT = 04:00 UTC
-  assert.equal(isEatWorkHours(new Date('2026-12-02T04:00:00Z'), EAT), true);
+test('EAT work hours: Mon-Fri 08:00-16:59 EAT are work hours', () => {
+  // Wednesday 2026-12-02 08:00 EAT = 05:00 UTC
+  assert.equal(isEatWorkHours(new Date('2026-12-02T05:00:00Z'), EAT), true);
   // Wednesday 2026-12-02 10:30 EAT = 07:30 UTC
   assert.equal(isEatWorkHours(new Date('2026-12-02T07:30:00Z'), EAT), true);
-  // Wednesday 2026-12-02 18:59 EAT = 15:59 UTC
-  assert.equal(isEatWorkHours(new Date('2026-12-02T15:59:00Z'), EAT), true);
+  // Wednesday 2026-12-02 16:59 EAT = 13:59 UTC
+  assert.equal(isEatWorkHours(new Date('2026-12-02T13:59:00Z'), EAT), true);
 });
 
-test('EAT night hours: Mon-Fri before 07:00 and from 19:00 EAT are off-hours', () => {
-  // Wednesday 2026-12-02 06:59 EAT = 03:59 UTC
-  assert.equal(isEatWorkHours(new Date('2026-12-02T03:59:00Z'), EAT), false);
-  // Wednesday 2026-12-02 19:00 EAT = 16:00 UTC
-  assert.equal(isEatWorkHours(new Date('2026-12-02T16:00:00Z'), EAT), false);
+test('EAT night hours: Mon-Fri before 08:00 and from 17:00 EAT are off-hours', () => {
+  // Wednesday 2026-12-02 07:59 EAT = 04:59 UTC
+  assert.equal(isEatWorkHours(new Date('2026-12-02T04:59:00Z'), EAT), false);
+  // Wednesday 2026-12-02 17:00 EAT = 14:00 UTC
+  assert.equal(isEatWorkHours(new Date('2026-12-02T14:00:00Z'), EAT), false);
   // Thursday 2026-12-03 02:00 EAT = 2026-12-02 23:00 UTC
   assert.equal(isEatWorkHours(new Date('2026-12-02T23:00:00Z'), EAT), false);
 });
