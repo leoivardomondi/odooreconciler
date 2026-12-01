@@ -96,15 +96,22 @@
 
       .stock-alert-header {
         display: flex;
+        flex-wrap: wrap;
         align-items: flex-start;
         justify-content: space-between;
-        gap: 0.65rem;
+        gap: 0.5rem 0.65rem;
       }
 
       .stock-alert-title-wrap {
         min-width: 0;
-        flex: 1 1 auto;
-        line-height: 1.3;
+        flex: 1 1 180px;
+        line-height: 1.35;
+        word-break: normal;
+        overflow-wrap: break-word;
+      }
+
+      .stock-alert-item .action-container:empty {
+        display: none !important;
       }
 
       .stock-alert-badges {
@@ -191,28 +198,34 @@
 
         /* Stock Needed items stacked arrangement */
         .stock-alert-item {
-          padding-top: 0.5rem;
-          padding-bottom: 0.5rem;
+          padding-top: 0.55rem;
+          padding-bottom: 0.55rem;
         }
 
+        .stock-alert-header,
         .stock-alert-item>.d-flex.justify-content-between.align-items-center.gap-2 {
           flex-direction: column;
-          align-items: flex-start !important;
-          gap: 0.35rem !important;
+          align-items: stretch !important;
+          gap: 0.45rem !important;
+        }
+
+        .stock-alert-title-wrap {
+          width: 100%;
+          flex: 1 1 auto;
         }
 
         .stock-alert-item .action-container {
           width: 100%;
           display: flex;
-          justify-content: space-between;
+          justify-content: flex-start;
           align-items: center;
-          margin-top: 0.25rem;
+          margin-top: 0.1rem;
         }
 
         .stock-alert-item .auto-fill-stock-btn,
         .stock-client-group .auto-fill-stock-btn {
-          min-height: 38px;
-          padding: 0.35rem 0.95rem !important;
+          min-height: 36px;
+          padding: 0.35rem 0.9rem !important;
           font-size: 0.78rem !important;
         }
 
