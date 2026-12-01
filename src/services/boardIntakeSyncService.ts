@@ -29,6 +29,43 @@ import { sendBoardIntakeEmailNotification } from './boardIntakeEmailNotification
 const AUTO_RETRY_INTERVAL_MS = 30 * 1000;
 const BOARD_SYNC_ENTRY_TIMEOUT_MS = 90 * 1000;
 const BOARD_SYNC_BATCH_WATCHDOG_MS = 3 * 60 * 1000;
+const BOARD_SYNC_SLA_ESCALATION_MS = 5 * 60 * 1000;
+
+function parseQueueTimestampMs(value?: string | null): number {
+  if (!value) return 0;
+  const trimmed = String(value).trim();
+  if (!trimmed) return 0;
+  const iso = trimmed.includes('T')
+    ? trimmed
+    : `${trimmed.replace(' ', 'T')}Z`;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Determine Odoo RPC priority for a board intake log so logs always sync within 5–30 minutes:
+ * - Fresh/newly matched ('pending') and stale-recovered ('processing') logs run at 'high' priority.
+ * - First retry ('failed', retry_count < 2) within 5 minutes runs at 'background' so it doesn't
+ *   interrupt active PO/Job Summary or night PO Bill calls.
+ * - Any log waiting >= 5 minutes (or on retry >= 2) automatically escalates to 'high' priority so
+ *   it can never starve in the background queue.
+ */
+export function getBoardIntakeEntryPriority(
+  entry: Pick<BoardIntakeQueueEntry, 'status' | 'retry_count' | 'created_at' | 'matched_at'>,
+  nowMs: number = Date.now(),
+): 'high' | 'background' {
+  if (entry.status === 'pending' || entry.status === 'processing') {
+    return 'high';
+  }
+  if (Number(entry.retry_count || 0) >= 2) {
+    return 'high';
+  }
+  const referenceTs = parseQueueTimestampMs(entry.matched_at || entry.created_at);
+  if (!referenceTs || nowMs - referenceTs >= BOARD_SYNC_SLA_ESCALATION_MS) {
+    return 'high';
+  }
+  return 'background';
+}
 let intervalHandle: NodeJS.Timeout | null = null;
 let batchPromise: Promise<void> | null = null;
 let batchStartedAt = 0;
@@ -1655,7 +1692,7 @@ export async function retryDueBoardIntakeEntries() {
         await releaseStaleBoardIntakeQueueEntry(entry.id);
       }
       let timer: NodeJS.Timeout | null = null;
-      const entryPriority = entry.status === 'pending' ? 'high' : 'background';
+      const entryPriority = getBoardIntakeEntryPriority(entry);
       try {
         await Promise.race([
           runWithOdooPriority(entryPriority, () => syncBoardIntakeEntry(entry.id)),

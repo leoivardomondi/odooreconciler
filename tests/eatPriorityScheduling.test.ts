@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getEatScheduledPriority, isEatWorkHours } from '../src/services/odooClient';
+import { getBoardIntakeEntryPriority } from '../src/services/boardIntakeSyncService';
 
 const EAT = 'Africa/Nairobi';
 
@@ -44,4 +45,44 @@ test('EAT scheduled priorities flip cleanly between work hours and night', () =>
   // Night EAT: PO Bill scheduler is HIGH, periodic Job Summary polling is BACKGROUND
   assert.equal(getEatScheduledPriority('work_hours_high', nightEat, EAT), 'background');
   assert.equal(getEatScheduledPriority('night_high', nightEat, EAT), 'high');
+});
+
+test('Board intake logs run high for pending/stale and escalate failed retries at 5 mins', () => {
+  const now = Date.parse('2026-12-02T10:10:00Z');
+
+  // Fresh pending log -> high immediately
+  assert.equal(
+    getBoardIntakeEntryPriority(
+      { status: 'pending', retry_count: 0, created_at: '2026-12-02 10:09:30', matched_at: null },
+      now,
+    ),
+    'high',
+  );
+
+  // First retry within 2 minutes -> background (doesn't interrupt active PO/JS work)
+  assert.equal(
+    getBoardIntakeEntryPriority(
+      { status: 'failed', retry_count: 1, created_at: '2026-12-02 10:08:00', matched_at: null },
+      now,
+    ),
+    'background',
+  );
+
+  // Waiting >= 5 minutes -> escalates to high so it never starves past 5-30m SLA
+  assert.equal(
+    getBoardIntakeEntryPriority(
+      { status: 'failed', retry_count: 1, created_at: '2026-12-02 10:05:00', matched_at: null },
+      now,
+    ),
+    'high',
+  );
+
+  // Second retry -> escalates to high immediately
+  assert.equal(
+    getBoardIntakeEntryPriority(
+      { status: 'failed', retry_count: 2, created_at: '2026-12-02 10:08:30', matched_at: null },
+      now,
+    ),
+    'high',
+  );
 });

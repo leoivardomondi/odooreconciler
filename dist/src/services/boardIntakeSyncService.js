@@ -34,6 +34,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.processBoardIntakePurchaseOrderFulfillmentLegacy = void 0;
+exports.getBoardIntakeEntryPriority = getBoardIntakeEntryPriority;
 exports.escapeHtml = escapeHtml;
 exports.buildBoardIntakeChatterHtml = buildBoardIntakeChatterHtml;
 exports.resolveBoardIntakeStakeholders = resolveBoardIntakeStakeholders;
@@ -61,6 +62,40 @@ const boardIntakeEmailNotificationService_1 = require("./boardIntakeEmailNotific
 const AUTO_RETRY_INTERVAL_MS = 30 * 1000;
 const BOARD_SYNC_ENTRY_TIMEOUT_MS = 90 * 1000;
 const BOARD_SYNC_BATCH_WATCHDOG_MS = 3 * 60 * 1000;
+const BOARD_SYNC_SLA_ESCALATION_MS = 5 * 60 * 1000;
+function parseQueueTimestampMs(value) {
+    if (!value)
+        return 0;
+    const trimmed = String(value).trim();
+    if (!trimmed)
+        return 0;
+    const iso = trimmed.includes('T')
+        ? trimmed
+        : `${trimmed.replace(' ', 'T')}Z`;
+    const parsed = Date.parse(iso);
+    return Number.isFinite(parsed) ? parsed : 0;
+}
+/**
+ * Determine Odoo RPC priority for a board intake log so logs always sync within 5–30 minutes:
+ * - Fresh/newly matched ('pending') and stale-recovered ('processing') logs run at 'high' priority.
+ * - First retry ('failed', retry_count < 2) within 5 minutes runs at 'background' so it doesn't
+ *   interrupt active PO/Job Summary or night PO Bill calls.
+ * - Any log waiting >= 5 minutes (or on retry >= 2) automatically escalates to 'high' priority so
+ *   it can never starve in the background queue.
+ */
+function getBoardIntakeEntryPriority(entry, nowMs = Date.now()) {
+    if (entry.status === 'pending' || entry.status === 'processing') {
+        return 'high';
+    }
+    if (Number(entry.retry_count || 0) >= 2) {
+        return 'high';
+    }
+    const referenceTs = parseQueueTimestampMs(entry.matched_at || entry.created_at);
+    if (!referenceTs || nowMs - referenceTs >= BOARD_SYNC_SLA_ESCALATION_MS) {
+        return 'high';
+    }
+    return 'background';
+}
 let intervalHandle = null;
 let batchPromise = null;
 let batchStartedAt = 0;
@@ -1317,7 +1352,7 @@ async function retryDueBoardIntakeEntries() {
                 await (0, repositories_1.releaseStaleBoardIntakeQueueEntry)(entry.id);
             }
             let timer = null;
-            const entryPriority = entry.status === 'pending' ? 'high' : 'background';
+            const entryPriority = getBoardIntakeEntryPriority(entry);
             try {
                 await Promise.race([
                     (0, odooClient_1.runWithOdooPriority)(entryPriority, () => syncBoardIntakeEntry(entry.id)),
