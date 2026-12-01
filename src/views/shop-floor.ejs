@@ -742,7 +742,38 @@
         %>
 
         <% sortedAreas.forEach((area) => {
-          const orders = areaGroups[area];
+          const rawOrders = areaGroups[area];
+          // Detect clients with 2+ Sales Orders in this area and assign JOB A / JOB B labels
+          const clientSoSetMap = new Map();
+          rawOrders.forEach((o) => {
+            const cKey = String(o.client || '').trim().toLowerCase();
+            const soMatch = String(o.origin || '').match(/\bS\d{3,}\b/i);
+            const soKey = soMatch ? soMatch[0].toUpperCase() : String(o.origin || '').trim();
+            if (!cKey || !soKey) return;
+            if (!clientSoSetMap.has(cKey)) clientSoSetMap.set(cKey, new Set());
+            clientSoSetMap.get(cKey).add(soKey);
+          });
+          const clientJobLabelMap = new Map();
+          clientSoSetMap.forEach((soSet, cKey) => {
+            if (soSet.size >= 2) {
+              const sortedSos = Array.from(soSet).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+              const labelBySo = new Map();
+              sortedSos.forEach((so, i) => {
+                labelBySo.set(so, i < 26 ? 'JOB ' + String.fromCharCode(65 + i) : 'JOB ' + (i + 1));
+              });
+              clientJobLabelMap.set(cKey, labelBySo);
+            }
+          });
+          const orders = [...rawOrders].sort((a, b) => {
+            const cA = String(a.client || '').trim().toLowerCase();
+            const cB = String(b.client || '').trim().toLowerCase();
+            if (cA && cA === cB && clientJobLabelMap.has(cA)) {
+              const soA = (String(a.origin || '').match(/\bS\d{3,}\b/i) || [String(a.origin || '').trim()])[0].toUpperCase();
+              const soB = (String(b.origin || '').match(/\bS\d{3,}\b/i) || [String(b.origin || '').trim()])[0].toUpperCase();
+              return soA.localeCompare(soB, undefined, { numeric: true, sensitivity: 'base' });
+            }
+            return 0;
+          });
           const doneCount = orders.filter(o => o.state === 'done').length;
           const progressCount = orders.filter(o => o.state === 'progress').length;
           const theme = areaThemes[area] || defaultAreaTheme;
@@ -817,6 +848,17 @@
 
               <!-- Sub-info Row: Client & Assigned -->
               <div class="text-muted d-flex flex-wrap align-items-center" style="font-size:0.72rem; gap:6px">
+                <%
+                  const rowClientKey = String(wo.client || '').trim().toLowerCase();
+                  const rowSoMatch = String(wo.origin || '').match(/\bS\d{3,}\b/i);
+                  const rowSoKey = rowSoMatch ? rowSoMatch[0].toUpperCase() : String(wo.origin || '').trim();
+                  const rowJobLabel = (rowClientKey && rowSoKey && clientJobLabelMap.get(rowClientKey))
+                    ? clientJobLabelMap.get(rowClientKey).get(rowSoKey)
+                    : null;
+                %>
+                <% if (rowJobLabel) { %>
+                  <span class="badge rounded-pill fw-bold" style="font-size:0.66rem; background:<%= rowJobLabel === 'JOB A' ? '#ede9fe' : '#dbeafe' %>; color:<%= rowJobLabel === 'JOB A' ? '#5b21b6' : '#1d4ed8' %>; border:1px solid <%= rowJobLabel === 'JOB A' ? '#c4b5fd' : '#93c5fd' %>;"><%= rowJobLabel %><% if (rowSoKey) { %> · <%= rowSoKey %><% } %></span>
+                <% } %>
                 <% if (wo.client) { %>
                   <span><span data-i18n="client">Client</span>: <span class="text-dark-emphasis fw-medium"><%= wo.client %></span></span>
                 <% } %>

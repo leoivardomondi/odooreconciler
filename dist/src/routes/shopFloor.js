@@ -3035,7 +3035,7 @@ function groupWorkOrdersByAreaAndClient(workOrders) {
         let areaDone = 0;
         let areaTotalQty = 0;
         for (const [clientName, orders] of clientMap.entries()) {
-            orders.sort((a, b) => {
+            const sortByStateAndStock = (a, b) => {
                 const orderScore = (state, stock) => {
                     if (state === 'progress')
                         return 0;
@@ -3046,13 +3046,51 @@ function groupWorkOrdersByAreaAndClient(workOrders) {
                     return 4;
                 };
                 return orderScore(a.state, a.stockStatus) - orderScore(b.state, b.stockStatus);
+            };
+            // Group this client's work orders by Sales Order origin so clients with 2+ Sales Orders
+            // are clearly arranged into JOB A, JOB B, ...
+            const soGroupMap = new Map();
+            for (const wo of orders) {
+                const rawOrigin = String(wo.origin || '').trim();
+                const soKey = (rawOrigin ? (0, poJobSummaryAuditService_1.extractSoNameFromOrigin)(rawOrigin) : null) || rawOrigin || 'Direct MO';
+                if (!soGroupMap.has(soKey)) {
+                    soGroupMap.set(soKey, []);
+                }
+                soGroupMap.get(soKey).push(wo);
+            }
+            const sortedSoKeys = Array.from(soGroupMap.keys()).sort((a, b) => {
+                if (a === 'Direct MO' && b !== 'Direct MO')
+                    return 1;
+                if (b === 'Direct MO' && a !== 'Direct MO')
+                    return -1;
+                return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
             });
-            const inProgress = orders.filter((o) => o.state === 'progress').length;
-            const ready = orders.filter((o) => o.state === 'ready' || o.state === 'confirmed').length;
-            const paused = orders.filter((o) => o.state === 'paused').length;
-            const done = orders.filter((o) => o.state === 'done').length;
-            const clientTotalQty = orders.reduce((sum, o) => sum + Number(o.qty || 0), 0);
-            areaTotalOrders += orders.length;
+            const hasMultipleJobs = sortedSoKeys.length >= 2;
+            const jobGroups = [];
+            const arrangedOrders = [];
+            sortedSoKeys.forEach((soKey, idx) => {
+                const groupOrders = [...(soGroupMap.get(soKey) || [])].sort(sortByStateAndStock);
+                const jobLabel = hasMultipleJobs
+                    ? (idx < 26 ? `JOB ${String.fromCharCode(65 + idx)}` : `JOB ${idx + 1}`)
+                    : null;
+                const labeledOrders = groupOrders.map((o) => (jobLabel ? { ...o, jobLabel, salesOrderKey: soKey } : o));
+                arrangedOrders.push(...labeledOrders);
+                jobGroups.push({
+                    jobLabel,
+                    salesOrder: soKey,
+                    totalOrders: labeledOrders.length,
+                    totalQuantity: labeledOrders.reduce((sum, o) => sum + Number(o.qty || 0), 0),
+                    inProgressOrders: labeledOrders.filter((o) => o.state === 'progress').length,
+                    readyOrders: labeledOrders.filter((o) => o.state === 'ready' || o.state === 'confirmed').length,
+                    workOrders: labeledOrders,
+                });
+            });
+            const inProgress = arrangedOrders.filter((o) => o.state === 'progress').length;
+            const ready = arrangedOrders.filter((o) => o.state === 'ready' || o.state === 'confirmed').length;
+            const paused = arrangedOrders.filter((o) => o.state === 'paused').length;
+            const done = arrangedOrders.filter((o) => o.state === 'done').length;
+            const clientTotalQty = arrangedOrders.reduce((sum, o) => sum + Number(o.qty || 0), 0);
+            areaTotalOrders += arrangedOrders.length;
             areaInProgress += inProgress;
             areaReady += ready;
             areaPaused += paused;
@@ -3060,13 +3098,15 @@ function groupWorkOrdersByAreaAndClient(workOrders) {
             areaTotalQty += clientTotalQty;
             clientGroups.push({
                 clientName,
-                totalOrders: orders.length,
+                totalOrders: arrangedOrders.length,
                 inProgressOrders: inProgress,
                 readyOrders: ready,
                 pausedOrders: paused,
                 doneOrders: done,
                 totalQuantity: clientTotalQty,
-                workOrders: orders,
+                hasMultipleJobs,
+                jobGroups,
+                workOrders: arrangedOrders,
             });
         }
         clientGroups.sort((a, b) => {

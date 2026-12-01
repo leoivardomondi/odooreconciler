@@ -636,6 +636,11 @@
                     </div>
 
                     <div class="d-flex align-items-center gap-2 flex-wrap">
+                      <% if (cg.hasMultipleJobs && cg.jobGroups && cg.jobGroups.length >= 2) { %>
+                        <span class="badge rounded-pill fw-bold px-2.5 py-1" style="font-size: 0.72rem; background: #ede9fe; color: #5b21b6; border: 1px solid #c4b5fd;">
+                          <%= cg.jobGroups.map(jg => jg.jobLabel).filter(Boolean).join(' · ') %>
+                        </span>
+                      <% } %>
                       <span class="badge rounded-pill bg-light text-dark border fw-bold px-2.5 py-1" style="font-size: 0.74rem;">
                         <%= cg.totalOrders %> <%= cg.totalOrders === 1 ? 'Order' : 'Orders' %>
                       </span>
@@ -656,45 +661,82 @@
                     </div>
                   </div>
 
-                  <!-- Client Work Orders Grid -->
+                  <!-- Client Work Orders Grid (grouped by JOB A / JOB B when client has 2+ Sales Orders) -->
                   <div class="collapse" id="clientCollapse-<%= area.areaKey %>-<%= cIdx %>">
                     <div class="p-3 bg-white">
-                      <div class="row g-3">
-                        <% cg.workOrders.forEach((wo) => { 
-                             const isStockBlocked = wo.stockStatus === 'no_stock';
-                             const isProgress = wo.state === 'progress';
-                             const isPaused = wo.state === 'paused';
-                             const isDone = wo.state === 'done';
-                             const isReady = wo.state === 'ready' || wo.state === 'confirmed';
-                             const isSyncing = Boolean(wo.syncLocked || wo.isSyncing);
-                        %>
-                          <div
-                            class="col-12 col-md-6 col-xl-4 wo-item-col"
-                            data-wo-id="<%= wo.id %>"
-                            data-mo-name="<%= (wo.name || '').toLowerCase() %>"
-                            data-client="<%= (cg.clientName || '').toLowerCase() %>"
-                            data-product="<%= (wo.product || '').toLowerCase() %>"
-                            data-state="<%= wo.state %>"
-                            data-stock-status="<%= wo.stockStatus %>"
-                          >
+                      <%
+                        const renderedJobGroups = (cg.jobGroups && cg.jobGroups.length)
+                          ? cg.jobGroups
+                          : [{ jobLabel: null, salesOrder: '', totalOrders: cg.totalOrders, totalQuantity: cg.totalQuantity, workOrders: cg.workOrders }];
+                        const jobBadgePalettes = [
+                          { bg: '#ede9fe', text: '#5b21b6', border: '#c4b5fd', barBg: '#f5f3ff' },
+                          { bg: '#dbeafe', text: '#1d4ed8', border: '#93c5fd', barBg: '#eff6ff' },
+                          { bg: '#dcfce7', text: '#15803d', border: '#86efac', barBg: '#f0fdf4' },
+                          { bg: '#fef3c7', text: '#b45309', border: '#fcd34d', barBg: '#fffbeb' },
+                        ];
+                      %>
+                      <% renderedJobGroups.forEach((jg, jIdx) => {
+                           const palette = jobBadgePalettes[jIdx % jobBadgePalettes.length];
+                      %>
+                        <% if (cg.hasMultipleJobs && jg.jobLabel) { %>
+                          <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 px-3 py-2 rounded-3 <%= jIdx > 0 ? 'mt-4' : '' %> mb-3"
+                            style="background: <%= palette.barBg %>; border: 1px solid <%= palette.border %>;">
+                            <div class="d-flex align-items-center gap-2 flex-wrap">
+                              <span class="badge rounded-pill fw-bold px-2.5 py-1" style="font-size: 0.75rem; background: <%= palette.bg %>; color: <%= palette.text %>; border: 1px solid <%= palette.border %>;">
+                                <%= jg.jobLabel %>
+                              </span>
+                              <span class="fw-bold text-dark" style="font-size: 0.84rem;">
+                                <%= jg.salesOrder %>
+                              </span>
+                            </div>
+                            <div class="d-flex align-items-center gap-2 small text-muted fw-semibold" style="font-size: 0.74rem;">
+                              <span><%= jg.totalOrders %> <%= jg.totalOrders === 1 ? 'Order' : 'Orders' %></span>
+                              <span>·</span>
+                              <span><%= jg.totalQuantity %> Panels</span>
+                            </div>
+                          </div>
+                        <% } %>
+                        <div class="row g-3">
+                          <% jg.workOrders.forEach((wo) => { 
+                               const isStockBlocked = wo.stockStatus === 'no_stock';
+                               const isProgress = wo.state === 'progress';
+                               const isPaused = wo.state === 'paused';
+                               const isDone = wo.state === 'done';
+                               const isReady = wo.state === 'ready' || wo.state === 'confirmed';
+                               const isSyncing = Boolean(wo.syncLocked || wo.isSyncing);
+                          %>
                             <div
-                              class="wo-card state-<%= wo.state %>"
-                              id="woCard-<%= wo.id %>"
+                              class="col-12 col-md-6 col-xl-4 wo-item-col"
                               data-wo-id="<%= wo.id %>"
+                              data-mo-name="<%= (wo.name || '').toLowerCase() %>"
+                              data-client="<%= (cg.clientName || '').toLowerCase() %>"
+                              data-product="<%= (wo.product || '').toLowerCase() %>"
+                              data-state="<%= wo.state %>"
+                              data-stock-status="<%= wo.stockStatus %>"
                             >
-                              <!-- Top Row: Reference, State & Stock Badges -->
-                              <div>
-                                <div class="d-flex justify-content-between align-items-start gap-1 mb-1.5">
-                                  <div>
-                                    <span class="fw-bold text-dark" style="font-size: 0.94rem; letter-spacing: -0.01em;">
-                                      <%= wo.name %>
-                                    </span>
-                                    <% if (wo.origin) { %>
-                                      <span class="badge bg-light text-secondary border rounded-pill ms-1 fw-semibold" style="font-size: 0.68rem;">
-                                        <%= wo.origin %>
+                              <div
+                                class="wo-card state-<%= wo.state %>"
+                                id="woCard-<%= wo.id %>"
+                                data-wo-id="<%= wo.id %>"
+                              >
+                                <!-- Top Row: Reference, State & Stock Badges -->
+                                <div>
+                                  <div class="d-flex justify-content-between align-items-start gap-1 mb-1.5">
+                                    <div>
+                                      <% if (cg.hasMultipleJobs && jg.jobLabel) { %>
+                                        <span class="badge rounded-pill me-1 fw-bold" style="font-size: 0.66rem; background: <%= palette.bg %>; color: <%= palette.text %>; border: 1px solid <%= palette.border %>;">
+                                          <%= jg.jobLabel %>
+                                        </span>
+                                      <% } %>
+                                      <span class="fw-bold text-dark" style="font-size: 0.94rem; letter-spacing: -0.01em;">
+                                        <%= wo.name %>
                                       </span>
-                                    <% } %>
-                                  </div>
+                                      <% if (wo.origin) { %>
+                                        <span class="badge bg-light text-secondary border rounded-pill ms-1 fw-semibold" style="font-size: 0.68rem;">
+                                          <%= wo.origin %>
+                                        </span>
+                                      <% } %>
+                                    </div>
 
                                   <!-- State Pill -->
                                   <div class="text-end" data-wo-state-container="<%= wo.id %>">
@@ -843,8 +885,9 @@
                               </div>
                             </div>
                           </div>
-                        <% }); %>
-                      </div>
+                          <% }); %>
+                        </div>
+                      <% }); %>
                     </div>
                   </div>
                 </div>
