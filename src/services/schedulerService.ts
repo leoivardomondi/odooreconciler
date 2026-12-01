@@ -31,7 +31,14 @@ import {
   prioritizeSalesOrdersWithFreshJobSummaries,
 } from './jobSummaryFastWatcherService';
 import { logEvent } from './logService';
-import { OdooClient, getOdooQueueStats, isOdooTrafficPaused, setSchedulerRunActive } from './odooClient';
+import {
+  OdooClient,
+  getEatScheduledPriority,
+  getOdooQueueStats,
+  isOdooTrafficPaused,
+  runWithOdooPriority,
+  setSchedulerRunActive,
+} from './odooClient';
 import {
   findExcludedPoBillVendor,
   getRecentDocumentPdfs,
@@ -650,6 +657,17 @@ export async function runPoBillSchedulerCycle(
   trigger: 'interval' | 'manual' | 'cron' = 'manual',
   options: { continuousChain?: boolean; onRunCreated?: (run: SchedulerRunEntry) => void } = {},
 ): Promise<SchedulerRunResult> {
+  // Manual runs always execute at high priority.
+  // Scheduled PO Bill runs get 'high' priority at night EAT and 'background' during EAT work hours
+  // so daytime PO confirmations, Job Summary checks, and gate board logs are never delayed.
+  const priority = trigger === 'manual' ? 'high' : getEatScheduledPriority('night_high');
+  return runWithOdooPriority(priority, () => executePoBillSchedulerCycle(trigger, options));
+}
+
+async function executePoBillSchedulerCycle(
+  trigger: 'interval' | 'manual' | 'cron' = 'manual',
+  options: { continuousChain?: boolean; onRunCreated?: (run: SchedulerRunEntry) => void } = {},
+): Promise<SchedulerRunResult> {
   if (poBillContinuousChainHandle) {
     clearTimeout(poBillContinuousChainHandle);
     poBillContinuousChainHandle = null;
@@ -1253,6 +1271,17 @@ export async function runPoBillSchedulerCycle(
 }
 
 export async function runSchedulerCycle(
+  trigger: 'interval' | 'manual' | 'cron' = 'manual',
+  options: { onRunCreated?: (run: SchedulerRunEntry) => void } = {},
+): Promise<SchedulerRunResult> {
+  // Manual runs always execute at high priority.
+  // Scheduled Sales Order / Job Summary runs get 'high' priority during EAT work hours
+  // and 'background' at night EAT so PO Bill Automation gets full priority overnight.
+  const priority = trigger === 'manual' ? 'high' : getEatScheduledPriority('work_hours_high');
+  return runWithOdooPriority(priority, () => executeSchedulerCycle(trigger, options));
+}
+
+async function executeSchedulerCycle(
   trigger: 'interval' | 'manual' | 'cron' = 'manual',
   options: { onRunCreated?: (run: SchedulerRunEntry) => void } = {},
 ): Promise<SchedulerRunResult> {

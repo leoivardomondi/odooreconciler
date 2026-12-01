@@ -1655,9 +1655,10 @@ export async function retryDueBoardIntakeEntries() {
         await releaseStaleBoardIntakeQueueEntry(entry.id);
       }
       let timer: NodeJS.Timeout | null = null;
+      const entryPriority = entry.status === 'pending' ? 'high' : 'background';
       try {
         await Promise.race([
-          runWithOdooPriority('high', () => syncBoardIntakeEntry(entry.id)),
+          runWithOdooPriority(entryPriority, () => syncBoardIntakeEntry(entry.id)),
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => reject(new Error(`Board intake sync timed out after ${BOARD_SYNC_ENTRY_TIMEOUT_MS}ms`)), BOARD_SYNC_ENTRY_TIMEOUT_MS);
           }),

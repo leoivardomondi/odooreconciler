@@ -498,6 +498,13 @@ function getSchedulerWindowStatus(window) {
     };
 }
 async function runPoBillSchedulerCycle(trigger = 'manual', options = {}) {
+    // Manual runs always execute at high priority.
+    // Scheduled PO Bill runs get 'high' priority at night EAT and 'background' during EAT work hours
+    // so daytime PO confirmations, Job Summary checks, and gate board logs are never delayed.
+    const priority = trigger === 'manual' ? 'high' : (0, odooClient_1.getEatScheduledPriority)('night_high');
+    return (0, odooClient_1.runWithOdooPriority)(priority, () => executePoBillSchedulerCycle(trigger, options));
+}
+async function executePoBillSchedulerCycle(trigger = 'manual', options = {}) {
     if (poBillContinuousChainHandle) {
         clearTimeout(poBillContinuousChainHandle);
         poBillContinuousChainHandle = null;
@@ -1038,6 +1045,13 @@ async function runPoBillSchedulerCycle(trigger = 'manual', options = {}) {
     }
 }
 async function runSchedulerCycle(trigger = 'manual', options = {}) {
+    // Manual runs always execute at high priority.
+    // Scheduled Sales Order / Job Summary runs get 'high' priority during EAT work hours
+    // and 'background' at night EAT so PO Bill Automation gets full priority overnight.
+    const priority = trigger === 'manual' ? 'high' : (0, odooClient_1.getEatScheduledPriority)('work_hours_high');
+    return (0, odooClient_1.runWithOdooPriority)(priority, () => executeSchedulerCycle(trigger, options));
+}
+async function executeSchedulerCycle(trigger = 'manual', options = {}) {
     const notifyCreated = (run) => {
         try {
             options.onRunCreated?.(run);

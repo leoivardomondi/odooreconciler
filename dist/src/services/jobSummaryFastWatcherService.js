@@ -270,107 +270,110 @@ async function runJobSummaryFastWatcherPass() {
         return { checkedAttachments: 0, unprocessedFound: 0, processedOrders: 0 };
     }
     watcherPassRunning = true;
-    try {
-        const settings = await (0, repositories_1.getSettings)();
-        if (!(0, helpers_1.hasOdooConfiguration)(settings)) {
-            return { checkedAttachments: 0, unprocessedFound: 0, processedOrders: 0 };
-        }
-        const client = new odooClient_1.OdooClient(settings.odoo);
-        // Run the once-per-day 7-day missing Job Summary catch-up sweep on the first tick at/after
-        // 16:40 EAT, completely independent of the Sales Order / PO Bill Scheduler global lock.
-        void (0, jobSummaryReminderService_1.maybeRunDailyMissingJobSummaryReminderSweep)(client, {
-            filenameKeyword: settings.parser.filenameKeyword,
-            confirmedFromDate: settings.scheduler.confirmedFromDate,
-        }).catch(() => undefined);
-        // Also run the 5-minute confirmed-PO audit sweep (7-day lookback on boot) so confirmed POs
-        // are audited even if Odoo's PO webhook was missed or never fired.
-        void (0, poJobSummaryAuditService_1.maybeRunConfirmedPoAuditSweep)(client).catch(() => undefined);
-        const recentAttachments = await fetchRecentJobSummaryAttachmentsFromOdoo(client, settings.parser.filenameKeyword, WATCHER_LOOKBACK_HOURS, 80);
-        if (!recentAttachments.length) {
-            return { checkedAttachments: 0, unprocessedFound: 0, processedOrders: 0 };
-        }
-        const processedIds = await getProcessedHistoryAttachmentIds(recentAttachments.map((a) => Number(a.id)));
-        const nowMs = Date.now();
-        // Prune expired in-memory cooldown entries
-        for (const [attId, ts] of recentAttemptTimestamps.entries()) {
-            if (nowMs - ts >= WATCHER_RETRY_COOLDOWN_MS) {
-                recentAttemptTimestamps.delete(attId);
+    const passPriority = (0, odooClient_1.getEatScheduledPriority)('work_hours_high');
+    return (0, odooClient_1.runWithOdooPriority)(passPriority, async () => {
+        try {
+            const settings = await (0, repositories_1.getSettings)();
+            if (!(0, helpers_1.hasOdooConfiguration)(settings)) {
+                return { checkedAttachments: 0, unprocessedFound: 0, processedOrders: 0 };
             }
-        }
-        const unprocessed = findUnprocessedJobSummaryAttachments(recentAttachments, processedIds, settings.parser.filenameKeyword).filter((att) => {
-            const lastAttempt = recentAttemptTimestamps.get(Number(att.id)) || 0;
-            return nowMs - lastAttempt >= WATCHER_RETRY_COOLDOWN_MS;
-        });
-        if (!unprocessed.length) {
-            return { checkedAttachments: recentAttachments.length, unprocessedFound: 0, processedOrders: 0 };
-        }
-        const targetCompanyId = await client.getTargetCompanyIdValue();
-        const orderIds = [...new Set(unprocessed.map((a) => Number(a.res_id)))];
-        const confirmedOrders = await client.searchReadRecords('sale.order', {
-            domain: [
-                ['id', 'in', orderIds],
-                ['company_id', '=', targetCompanyId],
-                ['state', 'in', ['sale', 'done']],
-            ],
-            fields: [
-                'id',
-                'name',
-                'company_id',
-                'partner_id',
-                'date_order',
-                'amount_total',
-                'currency_id',
-                'state',
-                'user_id',
-                'create_uid',
-                'client_order_ref',
-            ],
-            limit: orderIds.length + 5,
-        });
-        const confirmedById = new Map(confirmedOrders.map((o) => [o.id, o]));
-        let processedOrders = 0;
-        for (const att of unprocessed) {
-            if (processedOrders >= WATCHER_MAX_ORDERS_PER_PASS)
-                break;
-            const order = confirmedById.get(Number(att.res_id));
-            if (!order) {
-                // Still a draft/sent quotation or other company — do NOT set cooldown so once confirmed it processes immediately
-                continue;
+            const client = new odooClient_1.OdooClient(settings.odoo);
+            // Run the once-per-day 7-day missing Job Summary catch-up sweep on the first tick at/after
+            // 16:40 EAT, completely independent of the Sales Order / PO Bill Scheduler global lock.
+            void (0, jobSummaryReminderService_1.maybeRunDailyMissingJobSummaryReminderSweep)(client, {
+                filenameKeyword: settings.parser.filenameKeyword,
+                confirmedFromDate: settings.scheduler.confirmedFromDate,
+            }).catch(() => undefined);
+            // Also run the 5-minute confirmed-PO audit sweep (7-day lookback on boot) so confirmed POs
+            // are audited even if Odoo's PO webhook was missed or never fired.
+            void (0, poJobSummaryAuditService_1.maybeRunConfirmedPoAuditSweep)(client).catch(() => undefined);
+            const recentAttachments = await fetchRecentJobSummaryAttachmentsFromOdoo(client, settings.parser.filenameKeyword, WATCHER_LOOKBACK_HOURS, 80);
+            if (!recentAttachments.length) {
+                return { checkedAttachments: 0, unprocessedFound: 0, processedOrders: 0 };
             }
-            recentAttemptTimestamps.set(Number(att.id), Date.now());
-            try {
-                const res = await processSingleSaleOrderJobSummaryNow(order.id, Number(att.id), {
-                    triggerSource: 'fast_watcher',
-                    preloadedOrder: order,
-                    client,
-                });
-                if (res.processed) {
-                    processedOrders += 1;
+            const processedIds = await getProcessedHistoryAttachmentIds(recentAttachments.map((a) => Number(a.id)));
+            const nowMs = Date.now();
+            // Prune expired in-memory cooldown entries
+            for (const [attId, ts] of recentAttemptTimestamps.entries()) {
+                if (nowMs - ts >= WATCHER_RETRY_COOLDOWN_MS) {
+                    recentAttemptTimestamps.delete(attId);
                 }
             }
-            catch (err) {
-                await (0, logService_1.logEvent)('warn', 'Fast Job Summary watcher failed to process Sales Order', {
-                    orderId: order.id,
-                    orderName: order.name,
-                    attachmentId: att.id,
-                    attachmentName: att.name,
-                    error: err instanceof Error ? err.message : String(err),
-                }).catch(() => undefined);
+            const unprocessed = findUnprocessedJobSummaryAttachments(recentAttachments, processedIds, settings.parser.filenameKeyword).filter((att) => {
+                const lastAttempt = recentAttemptTimestamps.get(Number(att.id)) || 0;
+                return nowMs - lastAttempt >= WATCHER_RETRY_COOLDOWN_MS;
+            });
+            if (!unprocessed.length) {
+                return { checkedAttachments: recentAttachments.length, unprocessedFound: 0, processedOrders: 0 };
             }
+            const targetCompanyId = await client.getTargetCompanyIdValue();
+            const orderIds = [...new Set(unprocessed.map((a) => Number(a.res_id)))];
+            const confirmedOrders = await client.searchReadRecords('sale.order', {
+                domain: [
+                    ['id', 'in', orderIds],
+                    ['company_id', '=', targetCompanyId],
+                    ['state', 'in', ['sale', 'done']],
+                ],
+                fields: [
+                    'id',
+                    'name',
+                    'company_id',
+                    'partner_id',
+                    'date_order',
+                    'amount_total',
+                    'currency_id',
+                    'state',
+                    'user_id',
+                    'create_uid',
+                    'client_order_ref',
+                ],
+                limit: orderIds.length + 5,
+            });
+            const confirmedById = new Map(confirmedOrders.map((o) => [o.id, o]));
+            let processedOrders = 0;
+            for (const att of unprocessed) {
+                if (processedOrders >= WATCHER_MAX_ORDERS_PER_PASS)
+                    break;
+                const order = confirmedById.get(Number(att.res_id));
+                if (!order) {
+                    // Still a draft/sent quotation or other company — do NOT set cooldown so once confirmed it processes immediately
+                    continue;
+                }
+                recentAttemptTimestamps.set(Number(att.id), Date.now());
+                try {
+                    const res = await processSingleSaleOrderJobSummaryNow(order.id, Number(att.id), {
+                        triggerSource: 'fast_watcher',
+                        preloadedOrder: order,
+                        client,
+                    });
+                    if (res.processed) {
+                        processedOrders += 1;
+                    }
+                }
+                catch (err) {
+                    await (0, logService_1.logEvent)('warn', 'Fast Job Summary watcher failed to process Sales Order', {
+                        orderId: order.id,
+                        orderName: order.name,
+                        attachmentId: att.id,
+                        attachmentName: att.name,
+                        error: err instanceof Error ? err.message : String(err),
+                    }).catch(() => undefined);
+                }
+            }
+            return {
+                checkedAttachments: recentAttachments.length,
+                unprocessedFound: unprocessed.length,
+                processedOrders,
+            };
         }
-        return {
-            checkedAttachments: recentAttachments.length,
-            unprocessedFound: unprocessed.length,
-            processedOrders,
-        };
-    }
-    catch (err) {
-        console.warn('[job-summary-fast-watcher] Pass failed:', err instanceof Error ? err.message : err);
-        return { checkedAttachments: 0, unprocessedFound: 0, processedOrders: 0 };
-    }
-    finally {
-        watcherPassRunning = false;
-    }
+        catch (err) {
+            console.warn('[job-summary-fast-watcher] Pass failed:', err instanceof Error ? err.message : err);
+            return { checkedAttachments: 0, unprocessedFound: 0, processedOrders: 0 };
+        }
+        finally {
+            watcherPassRunning = false;
+        }
+    });
 }
 function startJobSummaryFastWatcherInterval() {
     if (!watcherTimer) {
@@ -382,17 +385,19 @@ function startJobSummaryFastWatcherInterval() {
         watcherTimer.unref?.();
     }
     if (!poWatcherTimer) {
-        // Dedicated 30s realtime fallback poller for freshly confirmed POs (in case an Odoo webhook is dropped)
+        // Dedicated 30s realtime fallback poller for freshly confirmed POs (in case an Odoo webhook is dropped).
+        // Runs at 'high' priority during EAT work hours and 'background' at night EAT.
         poWatcherTimer = setInterval(() => {
             if ((0, odooClient_1.isOdooTrafficPaused)())
                 return;
-            void (async () => {
+            const priority = (0, odooClient_1.getEatScheduledPriority)('work_hours_high');
+            void (0, odooClient_1.runWithOdooPriority)(priority, async () => {
                 const settings = await (0, repositories_1.getSettings)();
                 if (!(0, helpers_1.hasOdooConfiguration)(settings))
                     return;
                 const client = new odooClient_1.OdooClient(settings.odoo);
                 await (0, poJobSummaryAuditService_1.maybeRunConfirmedPoAuditSweep)(client);
-            })().catch(() => undefined);
+            }).catch(() => undefined);
         }, PO_REALTIME_FALLBACK_INTERVAL_MS);
         poWatcherTimer.unref?.();
     }

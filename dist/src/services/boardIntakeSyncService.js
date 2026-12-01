@@ -1317,9 +1317,10 @@ async function retryDueBoardIntakeEntries() {
                 await (0, repositories_1.releaseStaleBoardIntakeQueueEntry)(entry.id);
             }
             let timer = null;
+            const entryPriority = entry.status === 'pending' ? 'high' : 'background';
             try {
                 await Promise.race([
-                    (0, odooClient_1.runWithOdooPriority)('high', () => syncBoardIntakeEntry(entry.id)),
+                    (0, odooClient_1.runWithOdooPriority)(entryPriority, () => syncBoardIntakeEntry(entry.id)),
                     new Promise((_, reject) => {
                         timer = setTimeout(() => reject(new Error(`Board intake sync timed out after ${BOARD_SYNC_ENTRY_TIMEOUT_MS}ms`)), BOARD_SYNC_ENTRY_TIMEOUT_MS);
                     }),

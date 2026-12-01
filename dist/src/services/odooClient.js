@@ -8,6 +8,8 @@ exports.isOdooTrafficPaused = isOdooTrafficPaused;
 exports.setOdooTrafficPaused = setOdooTrafficPaused;
 exports.isSchedulerRunActive = isSchedulerRunActive;
 exports.setSchedulerRunActive = setSchedulerRunActive;
+exports.isEatWorkHours = isEatWorkHours;
+exports.getEatScheduledPriority = getEatScheduledPriority;
 exports.runWithOdooPriority = runWithOdooPriority;
 exports.getOdooQueueStats = getOdooQueueStats;
 exports.enqueueOdooRequest = enqueueOdooRequest;
@@ -54,6 +56,40 @@ function setSchedulerRunActive(active) {
     isSchedulerRunActiveFlag = active;
 }
 const odooPriorityStorage = new node_async_hooks_1.AsyncLocalStorage();
+/**
+ * Operating / work hours in EAT (Africa/Nairobi by default):
+ * - Mon–Fri: 07:00–19:00 EAT
+ * - Sat:     08:00–15:00 EAT
+ * - Sun & outside those hours: off-hours / night EAT
+ */
+function isEatWorkHours(now = new Date(), timeZone = env_1.env.APP_TIMEZONE || 'Africa/Nairobi') {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone,
+        weekday: 'short',
+        hour: '2-digit',
+        hour12: false,
+        hourCycle: 'h23',
+    }).formatToParts(now);
+    const weekday = parts.find((part) => part.type === 'weekday')?.value || '';
+    const hour = Number(parts.find((part) => part.type === 'hour')?.value || 0);
+    if (weekday === 'Sun')
+        return false;
+    return weekday === 'Sat' ? hour >= 8 && hour < 15 : hour >= 7 && hour < 19;
+}
+/**
+ * Resolve scheduled Odoo RPC priority based on EAT work hours vs nighttime:
+ * - 'work_hours_high': 'high' during EAT work hours, 'background' at night EAT
+ *   (e.g. Confirmed PO → Job Summary checks & freshly attached Job Summary processing)
+ * - 'night_high': 'high' at night EAT, 'background' during EAT work hours
+ *   (e.g. Scheduled PO Bill Automation)
+ */
+function getEatScheduledPriority(role, now = new Date(), timeZone = env_1.env.APP_TIMEZONE || 'Africa/Nairobi') {
+    const workHours = isEatWorkHours(now, timeZone);
+    if (role === 'work_hours_high') {
+        return workHours ? 'high' : 'background';
+    }
+    return workHours ? 'background' : 'high';
+}
 function runWithOdooPriority(priority, fn) {
     return odooPriorityStorage.run(priority, fn);
 }

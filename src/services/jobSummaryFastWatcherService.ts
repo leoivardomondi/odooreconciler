@@ -16,7 +16,7 @@ import {
   maybeRunDailyMissingJobSummaryReminderSweep,
 } from './jobSummaryReminderService';
 import { logEvent } from './logService';
-import { OdooClient, isOdooTrafficPaused } from './odooClient';
+import { OdooClient, getEatScheduledPriority, isOdooTrafficPaused, runWithOdooPriority } from './odooClient';
 import {
   auditLinkedPurchaseOrdersForSaleOrder,
   maybeRunConfirmedPoAuditSweep,
@@ -357,8 +357,10 @@ export async function runJobSummaryFastWatcherPass(): Promise<{
   }
 
   watcherPassRunning = true;
-  try {
-    const settings = await getSettings();
+  const passPriority = getEatScheduledPriority('work_hours_high');
+  return runWithOdooPriority(passPriority, async () => {
+    try {
+      const settings = await getSettings();
     if (!hasOdooConfiguration(settings)) {
       return { checkedAttachments: 0, unprocessedFound: 0, processedOrders: 0 };
     }
@@ -467,12 +469,13 @@ export async function runJobSummaryFastWatcherPass(): Promise<{
       unprocessedFound: unprocessed.length,
       processedOrders,
     };
-  } catch (err) {
-    console.warn('[job-summary-fast-watcher] Pass failed:', err instanceof Error ? err.message : err);
-    return { checkedAttachments: 0, unprocessedFound: 0, processedOrders: 0 };
-  } finally {
-    watcherPassRunning = false;
-  }
+    } catch (err) {
+      console.warn('[job-summary-fast-watcher] Pass failed:', err instanceof Error ? err.message : err);
+      return { checkedAttachments: 0, unprocessedFound: 0, processedOrders: 0 };
+    } finally {
+      watcherPassRunning = false;
+    }
+  });
 }
 
 export function startJobSummaryFastWatcherInterval(): void {
@@ -486,15 +489,17 @@ export function startJobSummaryFastWatcherInterval(): void {
   }
 
   if (!poWatcherTimer) {
-    // Dedicated 30s realtime fallback poller for freshly confirmed POs (in case an Odoo webhook is dropped)
+    // Dedicated 30s realtime fallback poller for freshly confirmed POs (in case an Odoo webhook is dropped).
+    // Runs at 'high' priority during EAT work hours and 'background' at night EAT.
     poWatcherTimer = setInterval(() => {
       if (isOdooTrafficPaused()) return;
-      void (async () => {
+      const priority = getEatScheduledPriority('work_hours_high');
+      void runWithOdooPriority(priority, async () => {
         const settings = await getSettings();
         if (!hasOdooConfiguration(settings)) return;
         const client = new OdooClient(settings.odoo);
         await maybeRunConfirmedPoAuditSweep(client);
-      })().catch(() => undefined);
+      }).catch(() => undefined);
     }, PO_REALTIME_FALLBACK_INTERVAL_MS);
     poWatcherTimer.unref?.();
   }
