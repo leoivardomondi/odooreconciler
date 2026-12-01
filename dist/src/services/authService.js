@@ -883,7 +883,11 @@ function requireAuthorizedAccess(req, res, next) {
     });
 }
 function enforceCsrf(req, res, next) {
-    if (req.path === '/staff-onboarding' || req.path.startsWith('/public/shop-floor') || req.path.startsWith('/public-shop-floor')) {
+    if (req.path === '/staff-onboarding' ||
+        req.path.startsWith('/public/shop-floor') ||
+        req.path.startsWith('/public-shop-floor') ||
+        req.path.startsWith('/board-balances') ||
+        req.path.startsWith('/public/board-balances')) {
         next();
         return;
     }

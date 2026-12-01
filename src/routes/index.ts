@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import accessControlRoutes from './accessControl';
 import authRoutes from './auth';
+import boardBalancesRoutes from './boardBalances';
 import dashboardRoutes from './dashboard';
 import extractionRoutes from './extractions';
 import installRoutes from './install';
@@ -38,6 +39,7 @@ router.use('/', jobsRoutes);
 router.use('/', accessControlRoutes);
 router.use('/', settingsRoutes);
 router.use('/', shopFloorRoutes);
+router.use('/', boardBalancesRoutes);
 router.use('/', staffOnboardingRoutes);
 
 export default router;

@@ -1,0 +1,890 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title><%= pageTitle %> | <%= appName %></title>
+  <link rel="icon" type="image/png" href="/public/icons/odoo-shop-floor-192.png" />
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --surface: #ffffff;
+      --surface-alt: #f8fafc;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --brand: #714b67;
+      --brand-dark: #57374f;
+      --green: #15803d;
+      --green-bg: #dcfce7;
+      --red: #b91c1c;
+      --red-bg: #fee2e2;
+      --amber: #b45309;
+      --amber-bg: #fef3c7;
+      --blue: #1d4ed8;
+      --blue-bg: #dbeafe;
+      --radius: 14px;
+      --shadow: 0 4px 18px rgba(15, 23, 42, 0.06);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* PIN Lock Screen */
+    .pin-gate-wrap {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: linear-gradient(145deg, #f8fafc 0%, #ede9f2 100%);
+    }
+    .pin-card {
+      width: 100%;
+      max-width: 400px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px 24px 24px;
+      box-shadow: 0 18px 44px rgba(15, 23, 42, 0.1);
+      text-align: center;
+    }
+    .pin-lock-icon {
+      width: 56px;
+      height: 56px;
+      margin: 0 auto 14px;
+      border-radius: 16px;
+      background: rgba(113, 75, 103, 0.12);
+      color: var(--brand);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 26px;
+    }
+    .pin-card h1 {
+      margin: 0 0 6px;
+      font-size: 1.3rem;
+      font-weight: 700;
+    }
+    .pin-card p {
+      margin: 0 0 18px;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    .pin-alert {
+      background: var(--red-bg);
+      color: var(--red);
+      border: 1px solid #fecaca;
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.86rem;
+      font-weight: 500;
+      margin-bottom: 14px;
+      text-align: left;
+    }
+    .pin-input {
+      width: 100%;
+      padding: 13px 16px;
+      font-size: 1.4rem;
+      letter-spacing: 0.35em;
+      text-align: center;
+      border: 2px solid var(--border);
+      border-radius: 12px;
+      outline: none;
+      margin-bottom: 14px;
+      background: var(--surface-alt);
+      transition: border-color 0.15s;
+    }
+    .pin-input:focus {
+      border-color: var(--brand);
+      background: #fff;
+    }
+    .keypad {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .keypad button {
+      padding: 13px 0;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface-alt);
+      font-size: 1.1rem;
+      font-weight: 600;
+      color: var(--text);
+      cursor: pointer;
+      transition: background 0.12s, transform 0.08s;
+    }
+    .keypad button:hover { background: #e2e8f0; }
+    .keypad button:active { transform: scale(0.97); }
+    .keypad .key-fn { font-size: 0.88rem; color: var(--muted); }
+    .btn-primary {
+      width: 100%;
+      padding: 12px 16px;
+      border: none;
+      border-radius: 12px;
+      background: var(--brand);
+      color: #fff;
+      font-size: 0.98rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .btn-primary:hover { background: var(--brand-dark); }
+    .btn-primary:disabled { opacity: 0.65; cursor: not-allowed; }
+    .pin-footer-links {
+      margin-top: 16px;
+      display: flex;
+      justify-content: center;
+      gap: 16px;
+      font-size: 0.84rem;
+    }
+    .pin-footer-links a {
+      color: var(--brand);
+      text-decoration: none;
+      font-weight: 500;
+    }
+    .pin-footer-links a:hover { text-decoration: underline; }
+
+    /* Unlocked Dashboard */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .topbar-title {
+      font-size: 1.1rem;
+      font-weight: 700;
+      margin: 0;
+    }
+    .operator-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(113, 75, 103, 0.1);
+      color: var(--brand);
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .btn-outline {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.84rem;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .btn-outline:hover { background: var(--surface-alt); }
+    .btn-lock {
+      border-color: #fecaca;
+      color: var(--red);
+      background: #fff5f5;
+    }
+    .btn-lock:hover { background: var(--red-bg); }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 18px 16px 48px;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      box-shadow: var(--shadow);
+    }
+    .kpi-label {
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+    .kpi-value {
+      font-size: 1.55rem;
+      font-weight: 800;
+    }
+    .kpi-sub {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .text-green { color: var(--green); }
+    .text-red { color: var(--red); }
+    .text-brand { color: var(--brand); }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+    .search-box {
+      flex: 1 1 260px;
+      max-width: 440px;
+    }
+    .search-box input {
+      width: 100%;
+      padding: 10px 14px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 0.92rem;
+      outline: none;
+    }
+    .search-box input:focus { border-color: var(--brand); }
+    .filter-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .filter-pill {
+      padding: 7px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .filter-pill.active {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: #fff;
+    }
+
+    .client-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .client-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .client-header {
+      padding: 14px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .client-header:hover { background: var(--surface-alt); }
+    .client-info {
+      flex: 1 1 240px;
+      min-width: 0;
+    }
+    .client-name {
+      font-size: 1.02rem;
+      font-weight: 700;
+      color: var(--text);
+      margin-bottom: 4px;
+      word-break: break-word;
+    }
+    .so-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      align-items: center;
+    }
+    .so-chip {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--blue-bg);
+      color: var(--blue);
+      font-size: 0.74rem;
+      font-weight: 700;
+    }
+    .meta-chip {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: #f1f5f9;
+      color: var(--muted);
+      font-size: 0.74rem;
+      font-weight: 600;
+    }
+    .client-metrics {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .metric-box {
+      text-align: center;
+      min-width: 68px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+    }
+    .metric-box .m-lbl {
+      font-size: 0.68rem;
+      text-transform: uppercase;
+      color: var(--muted);
+      font-weight: 700;
+    }
+    .metric-box .m-val {
+      font-size: 1.05rem;
+      font-weight: 800;
+    }
+    .balance-pos {
+      background: var(--green-bg);
+      border-color: #bbf7d0;
+      color: var(--green);
+    }
+    .balance-neg {
+      background: var(--red-bg);
+      border-color: #fecaca;
+      color: var(--red);
+    }
+    .balance-zero {
+      background: #f1f5f9;
+      border-color: var(--border);
+      color: var(--muted);
+    }
+    .chevron {
+      font-size: 0.9rem;
+      color: var(--muted);
+      transition: transform 0.15s;
+    }
+    .client-card.open .chevron { transform: rotate(180deg); }
+
+    .client-body {
+      display: none;
+      border-top: 1px solid var(--border);
+      padding: 16px;
+      background: #fcfdff;
+    }
+    .client-card.open .client-body { display: block; }
+
+    .section-title {
+      font-size: 0.84rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--brand);
+      margin: 0 0 8px;
+    }
+    .detail-block {
+      margin-bottom: 18px;
+    }
+    .detail-block:last-child { margin-bottom: 0; }
+
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.86rem;
+      min-width: 520px;
+    }
+    th, td {
+      padding: 9px 12px;
+      text-align: left;
+      border-bottom: 1px solid #eef2f7;
+    }
+    th {
+      background: var(--surface-alt);
+      color: var(--muted);
+      font-size: 0.74rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      font-weight: 700;
+    }
+    tr:last-child td { border-bottom: none; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 700;
+    }
+    .badge-closed { background: var(--green-bg); color: var(--green); }
+    .badge-loaded { background: var(--blue-bg); color: var(--blue); }
+    .badge-progress { background: var(--amber-bg); color: var(--amber); }
+    .badge-po { background: #ede9fe; color: #5b21b6; }
+    .badge-supply { background: #e0f2fe; color: #0369a1; }
+
+    .empty-state {
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: var(--radius);
+      padding: 36px 20px;
+      text-align: center;
+      color: var(--muted);
+    }
+    .muted { color: var(--muted); font-size: 0.82rem; }
+  </style>
+</head>
+<body>
+<% if (!unlocked) { %>
+  <div class="pin-gate-wrap">
+    <div class="pin-card">
+      <div class="pin-lock-icon" aria-hidden="true">🔒</div>
+      <h1>Client Board Balances</h1>
+      <p>Enter your <strong>Odoo Attendance PIN</strong> to view client board balances and Sales Order history.</p>
+
+      <% if (errorMessage) { %>
+        <div class="pin-alert" id="pinErrorBox"><%= errorMessage %></div>
+      <% } else { %>
+        <div class="pin-alert" id="pinErrorBox" style="display:none;"></div>
+      <% } %>
+
+      <form id="pinUnlockForm" method="POST" action="/board-balances/verify-pin" autocomplete="off">
+        <input
+          id="pinInput"
+          class="pin-input"
+          type="password"
+          name="pin"
+          inputmode="numeric"
+          pattern="[0-9]{4,8}"
+          maxlength="8"
+          placeholder="••••"
+          required
+          autofocus
+          aria-label="User attendance PIN"
+        />
+
+        <div class="keypad" aria-label="PIN keypad">
+          <button type="button" data-digit="1">1</button>
+          <button type="button" data-digit="2">2</button>
+          <button type="button" data-digit="3">3</button>
+          <button type="button" data-digit="4">4</button>
+          <button type="button" data-digit="5">5</button>
+          <button type="button" data-digit="6">6</button>
+          <button type="button" data-digit="7">7</button>
+          <button type="button" data-digit="8">8</button>
+          <button type="button" data-digit="9">9</button>
+          <button type="button" class="key-fn" data-action="clear">Clear</button>
+          <button type="button" data-digit="0">0</button>
+          <button type="button" class="key-fn" data-action="back">⌫</button>
+        </div>
+
+        <button type="submit" class="btn-primary" id="pinSubmitBtn">Unlock Board Balances</button>
+      </form>
+
+      <div class="pin-footer-links">
+        <a href="/public/board-logs">← Board Logs</a>
+        <a href="/shop-floor/boards">Board Reservations</a>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const form = document.getElementById('pinUnlockForm');
+      const input = document.getElementById('pinInput');
+      const errorBox = document.getElementById('pinErrorBox');
+      const submitBtn = document.getElementById('pinSubmitBtn');
+
+      document.querySelectorAll('.keypad button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const digit = btn.getAttribute('data-digit');
+          const action = btn.getAttribute('data-action');
+          if (digit !== null && input.value.length < 8) {
+            input.value += digit;
+          } else if (action === 'clear') {
+            input.value = '';
+          } else if (action === 'back') {
+            input.value = input.value.slice(0, -1);
+          }
+          input.focus();
+        });
+      });
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const pin = (input.value || '').trim();
+        if (!/^\d{4,8}$/.test(pin)) {
+          errorBox.textContent = 'Please enter your 4-digit user attendance PIN.';
+          errorBox.style.display = 'block';
+          return;
+        }
+        errorBox.style.display = 'none';
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Verifying PIN...';
+        try {
+          const res = await fetch('/board-balances/verify-pin', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest',
+            },
+            body: JSON.stringify({ pin }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) {
+            errorBox.textContent = data.message || 'Invalid PIN. Please try again.';
+            errorBox.style.display = 'block';
+            input.value = '';
+            input.focus();
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Unlock Board Balances';
+            return;
+          }
+          window.location.href = data.redirectUrl || '/board-balances';
+        } catch (_err) {
+          errorBox.textContent = 'Network error verifying PIN. Please try again.';
+          errorBox.style.display = 'block';
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Unlock Board Balances';
+        }
+      });
+    })();
+  </script>
+<% } else { %>
+  <header class="topbar">
+    <div class="topbar-left">
+      <h1 class="topbar-title">Client Board Balances</h1>
+      <span class="operator-pill">🔓 <%= operator.operatorName %></span>
+    </div>
+    <div class="topbar-actions">
+      <a href="/public/board-logs" class="btn-outline">Board Logs</a>
+      <a href="/board-balances" class="btn-outline">↻ Refresh</a>
+      <form method="POST" action="/board-balances/lock" style="margin:0;">
+        <button type="submit" class="btn-outline btn-lock">🔒 Lock</button>
+      </form>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Clients</div>
+        <div class="kpi-value text-brand"><%= report.summary.totalClients %></div>
+        <div class="kpi-sub"><%= report.summary.clientsWithPositiveBalance %> with balance · <%= report.summary.clientsWithDeficit %> deficit</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Boards Came In</div>
+        <div class="kpi-value"><%= report.summary.totalBoardsIn %></div>
+        <div class="kpi-sub">Total non-reverted gate logs</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Boards Used</div>
+        <div class="kpi-value"><%= report.summary.totalBoardsUsed %></div>
+        <div class="kpi-sub">Across client Sales Orders / MOs</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Net Balance</div>
+        <div class="kpi-value <%= report.summary.netBalance > 0 ? 'text-green' : (report.summary.netBalance < 0 ? 'text-red' : '') %>">
+          <%= report.summary.netBalance > 0 ? '+' + report.summary.netBalance : report.summary.netBalance %>
+        </div>
+        <div class="kpi-sub">Boards In − Boards Used</div>
+      </div>
+    </section>
+
+    <section class="toolbar">
+      <div class="search-box">
+        <input
+          type="search"
+          id="balanceSearchInput"
+          value="<%= initialSearch %>"
+          placeholder="Search client, board product, or Sales Order (e.g. S01234)..."
+          aria-label="Search client board balances"
+        />
+      </div>
+      <div class="filter-pills" role="group" aria-label="Balance status filter">
+        <button type="button" class="filter-pill active" data-filter="all">All (<%= report.summary.totalClients %>)</button>
+        <button type="button" class="filter-pill" data-filter="positive">Has Balance (<%= report.summary.clientsWithPositiveBalance %>)</button>
+        <button type="button" class="filter-pill" data-filter="deficit">Deficit (<%= report.summary.clientsWithDeficit %>)</button>
+        <button type="button" class="filter-pill" data-filter="balanced">Balanced (<%= report.summary.clientsBalanced %>)</button>
+      </div>
+    </section>
+
+    <% if (!report.clients.length) { %>
+      <div class="empty-state">
+        No client board intake or usage records found yet.
+      </div>
+    <% } else { %>
+      <div class="client-list" id="clientBalanceList">
+        <% report.clients.forEach((client, idx) => {
+          const balClass = client.balance > 0 ? 'balance-pos' : (client.balance < 0 ? 'balance-neg' : 'balance-zero');
+          const filterKey = client.balance > 0 ? 'positive' : (client.balance < 0 ? 'deficit' : 'balanced');
+          const searchBlob = [
+            client.clientName,
+            ...client.salesOrderNames,
+            ...client.products.map((p) => p.productName),
+            ...client.salesOrderHistory.map((h) => h.moName + ' ' + h.salesOrder),
+          ].join(' ').toLowerCase();
+        %>
+          <article
+            class="client-card <%= idx === 0 ? 'open' : '' %>"
+            data-filter-key="<%= filterKey %>"
+            data-search="<%= searchBlob %>"
+          >
+            <div class="client-header" role="button" tabindex="0" aria-expanded="<%= idx === 0 ? 'true' : 'false' %>">
+              <div class="client-info">
+                <div class="client-name"><%= client.clientName %></div>
+                <div class="so-chips">
+                  <% if (client.salesOrderNames.length) { %>
+                    <% client.salesOrderNames.slice(0, 6).forEach((so) => { %>
+                      <span class="so-chip"><%= so %></span>
+                    <% }) %>
+                    <% if (client.salesOrderNames.length > 6) { %>
+                      <span class="meta-chip">+<%= client.salesOrderNames.length - 6 %> more SOs</span>
+                    <% } %>
+                  <% } else { %>
+                    <span class="meta-chip">No SO usage yet</span>
+                  <% } %>
+                  <span class="meta-chip"><%= client.intakeCount %> intake<%= client.intakeCount === 1 ? '' : 's' %></span>
+                </div>
+              </div>
+
+              <div class="client-metrics">
+                <div class="metric-box">
+                  <div class="m-lbl">In</div>
+                  <div class="m-val"><%= client.totalIn %></div>
+                </div>
+                <div class="metric-box">
+                  <div class="m-lbl">Used</div>
+                  <div class="m-val"><%= client.totalUsed %></div>
+                </div>
+                <div class="metric-box <%= balClass %>">
+                  <div class="m-lbl">Balance</div>
+                  <div class="m-val"><%= client.balance > 0 ? '+' + client.balance : client.balance %></div>
+                </div>
+                <span class="chevron" aria-hidden="true">▼</span>
+              </div>
+            </div>
+
+            <div class="client-body">
+              <div class="detail-block">
+                <h2 class="section-title">Balance by Board Type</h2>
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Board Product</th>
+                        <th class="num">Came In</th>
+                        <th class="num">Used</th>
+                        <th class="num">Balance</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <% client.products.forEach((p) => { %>
+                        <tr>
+                          <td><%= p.productName %></td>
+                          <td class="num"><%= p.boardsIn %></td>
+                          <td class="num"><%= p.boardsUsed %></td>
+                          <td class="num <%= p.balance > 0 ? 'text-green' : (p.balance < 0 ? 'text-red' : '') %>">
+                            <%= p.balance > 0 ? '+' + p.balance : p.balance %>
+                          </td>
+                        </tr>
+                      <% }) %>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="detail-block">
+                <h2 class="section-title">Sales Order Source History (Boards Used)</h2>
+                <% if (!client.salesOrderHistory.length) { %>
+                  <div class="muted">No Sales Order / Manufacturing Order board usage recorded for this client yet.</div>
+                <% } else { %>
+                  <div class="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Sales Order</th>
+                          <th>MO #</th>
+                          <th>Board Product</th>
+                          <th class="num">Used</th>
+                          <th class="num">Needed</th>
+                          <th>Status</th>
+                          <th>Date</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <% client.salesOrderHistory.forEach((h) => { %>
+                          <tr>
+                            <td><span class="so-chip"><%= h.salesOrder %></span></td>
+                            <td><%= h.moName %></td>
+                            <td><%= h.productName %></td>
+                            <td class="num"><%= h.qtyUsed %></td>
+                            <td class="num"><%= h.qtyNeeded %></td>
+                            <td>
+                              <span class="badge <%= h.status === 'closed' ? 'badge-closed' : (h.status === 'loaded' ? 'badge-loaded' : 'badge-progress') %>">
+                                <%= h.statusLabel %>
+                              </span>
+                            </td>
+                            <td><%= h.date || '—' %></td>
+                          </tr>
+                        <% }) %>
+                      </tbody>
+                    </table>
+                  </div>
+                <% } %>
+              </div>
+
+              <div class="detail-block">
+                <h2 class="section-title">Incoming Board Logs (Boards Came In)</h2>
+                <% if (!client.intakeHistory.length) { %>
+                  <div class="muted">No incoming board logs matched to this client yet.</div>
+                <% } else { %>
+                  <div class="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Date</th>
+                          <th>Board Product</th>
+                          <th class="num">Qty In</th>
+                          <th>Source</th>
+                          <th>Logged By</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <% client.intakeHistory.forEach((log) => { %>
+                          <tr>
+                            <td><%= log.date || '—' %><% if (log.arrivalTime) { %> <span class="muted"><%= log.arrivalTime %></span><% } %></td>
+                            <td><%= log.productName %></td>
+                            <td class="num text-green">+<%= log.quantity %></td>
+                            <td>
+                              <% if (log.isPurchase) { %>
+                                <span class="badge badge-po">PO<%= log.purchaseOrderReference ? ': ' + log.purchaseOrderReference : '' %></span>
+                              <% } else { %>
+                                <span class="badge badge-supply">Client Supply</span>
+                              <% } %>
+                            </td>
+                            <td><%= log.actorName %><% if (log.vehicleRegistration) { %> <span class="muted">(<%= log.vehicleRegistration %>)</span><% } %></td>
+                            <td><%= log.status %></td>
+                          </tr>
+                        <% }) %>
+                      </tbody>
+                    </table>
+                  </div>
+                <% } %>
+              </div>
+            </div>
+          </article>
+        <% }) %>
+      </div>
+      <div class="empty-state" id="noMatchMessage" style="display:none; margin-top:12px;">
+        No clients match your search or filter.
+      </div>
+    <% } %>
+  </main>
+
+  <script>
+    (function () {
+      const searchInput = document.getElementById('balanceSearchInput');
+      const filterPills = Array.from(document.querySelectorAll('.filter-pill'));
+      const cards = Array.from(document.querySelectorAll('.client-card'));
+      const noMatch = document.getElementById('noMatchMessage');
+      let activeFilter = 'all';
+
+      cards.forEach((card) => {
+        const header = card.querySelector('.client-header');
+        if (!header) return;
+        const toggle = () => {
+          const isOpen = card.classList.toggle('open');
+          header.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+        };
+        header.addEventListener('click', toggle);
+        header.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggle();
+          }
+        });
+      });
+
+      function applyFilters() {
+        const q = (searchInput ? searchInput.value : '').trim().toLowerCase();
+        let visible = 0;
+        cards.forEach((card) => {
+          const matchesFilter = activeFilter === 'all' || card.getAttribute('data-filter-key') === activeFilter;
+          const matchesQuery = !q || (card.getAttribute('data-search') || '').includes(q);
+          const show = matchesFilter && matchesQuery;
+          card.style.display = show ? '' : 'none';
+          if (show) visible += 1;
+        });
+        if (noMatch) {
+          noMatch.style.display = visible === 0 && cards.length > 0 ? 'block' : 'none';
+        }
+      }
+
+      if (searchInput) {
+        searchInput.addEventListener('input', applyFilters);
+      }
+      filterPills.forEach((pill) => {
+        pill.addEventListener('click', () => {
+          filterPills.forEach((p) => p.classList.remove('active'));
+          pill.classList.add('active');
+          activeFilter = pill.getAttribute('data-filter') || 'all';
+          applyFilters();
+        });
+      });
+
+      if (searchInput && searchInput.value.trim()) {
+        applyFilters();
+      }
+    })();
+  </script>
+<% } %>
+</body>
+</html>
