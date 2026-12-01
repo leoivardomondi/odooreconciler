@@ -60,7 +60,7 @@ async function tesseractOcr(imagePaths) {
         const tesseract = await Promise.resolve().then(() => __importStar(require('tesseract.js')));
         const recognizer = tesseract.default?.recognize || tesseract.recognize;
         const pages = [];
-        const timeoutMs = Math.max(30_000, Number(process.env.OCR_PAGE_TIMEOUT_MS || 120_000));
+        const timeoutMs = Math.max(15_000, Number(process.env.OCR_PAGE_TIMEOUT_MS || 45_000));
         for (const image of imagePaths) {
             const result = await withTimeout(recognizer(image.imagePath, 'eng', (0, tesseractData_1.getBundledTesseractOptions)()), timeoutMs, `Tesseract OCR page ${image.pageNumber}`);
             pages.push({

@@ -28,7 +28,8 @@ function setSchedulerRunningState(active) {
 const SCHEDULER_HEARTBEAT_MAX_MS = 20 * 60 * 1000;
 const SO_PER_ORDER_TIMEOUT_MS = 240_000;
 const SO_PO_AUDIT_TIMEOUT_MS = 45_000;
-const PO_BILL_FETCH_TIMEOUT_MS = 75_000;
+const PO_BILL_FETCH_TIMEOUT_MS = 150_000;
+const PO_BILL_PER_DOCUMENT_TIMEOUT_MS = 240_000;
 let schedulerIntervalHandle = null;
 let poBillSchedulerIntervalHandle = null;
 let poBillContinuousChainHandle = null;
@@ -831,7 +832,7 @@ async function executePoBillSchedulerCycle(trigger = 'manual', options = {}) {
                     matchToDate: toDate,
                     onlyUnbilledPurchaseOrders: true,
                     sourceAttachment: pdf,
-                }), 180_000, `Processing Finance document ${pdf.name} (#${pdf.id})`);
+                }), PO_BILL_PER_DOCUMENT_TIMEOUT_MS, `Processing Finance document ${pdf.name} (#${pdf.id})`);
                 const processed = result.actionsTaken.some((action) => /marked .* as processed/i.test(action) || /(?:marked|recorded).*delivery note/i.test(action));
                 const diagnostics = {
                     checks: result.checks,

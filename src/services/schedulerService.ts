@@ -66,7 +66,8 @@ function setSchedulerRunningState(active: boolean) {
 const SCHEDULER_HEARTBEAT_MAX_MS = 20 * 60 * 1000;
 const SO_PER_ORDER_TIMEOUT_MS = 240_000;
 const SO_PO_AUDIT_TIMEOUT_MS = 45_000;
-const PO_BILL_FETCH_TIMEOUT_MS = 75_000;
+const PO_BILL_FETCH_TIMEOUT_MS = 150_000;
+const PO_BILL_PER_DOCUMENT_TIMEOUT_MS = 240_000;
 let schedulerIntervalHandle: NodeJS.Timeout | null = null;
 let poBillSchedulerIntervalHandle: NodeJS.Timeout | null = null;
 let poBillContinuousChainHandle: NodeJS.Timeout | null = null;
@@ -1033,7 +1034,7 @@ async function executePoBillSchedulerCycle(
               onlyUnbilledPurchaseOrders: true,
               sourceAttachment: pdf,
             }),
-          180_000,
+          PO_BILL_PER_DOCUMENT_TIMEOUT_MS,
           `Processing Finance document ${pdf.name} (#${pdf.id})`,
         );
 
