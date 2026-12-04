@@ -4626,6 +4626,7 @@ const DEFAULT_SHOP_FLOOR_FEATURE_FLAGS = {
     'table-saw': true,
     'edge-banding': true,
     'panel-rack': true,
+    'force-close-overdue': false,
 };
 let cachedFeatureFlags = null;
 async function getShopFloorFeatureFlags() {

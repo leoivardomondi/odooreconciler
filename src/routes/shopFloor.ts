@@ -133,8 +133,49 @@ const router = Router();
 const OPERATOR_DEPARTMENT_NAMES = ['Operations', 'Production', 'Shop Floor', 'Manufacturing', 'Factory'];
 const MANUFACTURING_AREAS = ['Table Saw Area', 'Edge Banding Area', 'Panel Rack Area'];
 const SHOP_FLOOR_FEATURE_KEYS: ShopFloorFeatureKey[] = [
-  'start-finish', 'add-stock', 'receipts', 'deliveries', 'attendance', 'maintenance', 'payroll', 'table-saw', 'edge-banding', 'panel-rack',
+  'start-finish', 'add-stock', 'receipts', 'deliveries', 'attendance', 'maintenance', 'payroll', 'table-saw', 'edge-banding', 'panel-rack', 'force-close-overdue',
 ];
+
+const OLD_WORK_ORDER_AGE_MS = 48 * 60 * 60 * 1000; // 48 hours
+
+function parseWorkOrderDateMs(value: unknown): number {
+  if (!value) return 0;
+  const raw = String(value).trim();
+  if (!raw) return 0;
+  const iso = raw.includes('T') ? raw : `${raw.replace(' ', 'T')}Z`;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Returns true when an unfinished manufacturing/work order is overdue OR older than 48 hours.
+ */
+export function isOverdueOrOldWorkOrder(wo: any, nowMs: number = Date.now()): boolean {
+  if (!wo) return false;
+  const state = String(wo.state || '').toLowerCase();
+  if (state === 'done' || state === 'cancel') return false;
+  if (Boolean(wo.isOverdue)) return true;
+  const ts = parseWorkOrderDateMs(wo.dateStart || wo.createDate || wo.createdAt || wo.datePlannedStart);
+  if (ts > 0 && nowMs - ts >= OLD_WORK_ORDER_AGE_MS) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Extracts and sorts (oldest first) all overdue/old unfinished MOs that must be closed
+ * when the 'force-close-overdue' switch is enabled.
+ */
+export function getForceCloseOverdueOrders(workOrders: any[], nowMs: number = Date.now()): any[] {
+  return (workOrders || [])
+    .filter((wo) => isOverdueOrOldWorkOrder(wo, nowMs))
+    .sort((a, b) => {
+      const aTs = parseWorkOrderDateMs(a.dateStart || a.createDate || a.createdAt || a.datePlannedStart) || Number.MAX_SAFE_INTEGER;
+      const bTs = parseWorkOrderDateMs(b.dateStart || b.createDate || b.createdAt || b.datePlannedStart) || Number.MAX_SAFE_INTEGER;
+      if (aTs !== bTs) return aTs - bTs;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+}
 const purchaseApprovalEmailCooldown = new Map<string, number>();
 const PURCHASE_APPROVAL_EMAIL_COOLDOWN_MS = 30 * 60 * 1000;
 export const manuallyPausedMoIds = new Set<number>();
@@ -3764,6 +3805,10 @@ export async function handlePublicShopFloor(req: Request, res: Response) {
     const doneTotal = workOrders.filter((w: any) => w.state === 'done').length;
     const totalSheets = workOrders.reduce((sum: number, w: any) => sum + Number(w.qty || 0), 0);
 
+    const featureFlags = await getShopFloorFeatureFlags().catch(() => null);
+    const forceCloseOverdueEnabled = Boolean(featureFlags?.['force-close-overdue']);
+    const overdueClearanceOrders = getForceCloseOverdueOrders(workOrders);
+
     const summary = {
       totalOrders,
       inProgressTotal,
@@ -3773,10 +3818,11 @@ export async function handlePublicShopFloor(req: Request, res: Response) {
       totalSheets,
       areaCount: areaGroups.length,
       operatorCount: operators.length,
+      overdueClearanceCount: overdueClearanceOrders.length,
     };
 
     if (req.query.format === 'json' || req.xhr) {
-      res.json({ ok: true, summary, areaGroups, operators });
+      res.json({ ok: true, summary, areaGroups, operators, forceCloseOverdueEnabled, overdueClearanceOrders });
       return;
     }
 
@@ -3792,6 +3838,8 @@ export async function handlePublicShopFloor(req: Request, res: Response) {
       summary,
       areaGroups,
       operators,
+      forceCloseOverdueEnabled,
+      overdueClearanceOrders,
       selectedArea: req.query.area ? String(req.query.area) : 'all',
       todayDate: new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Nairobi' }).format(new Date()),
       currentTime: new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Nairobi', hour: '2-digit', minute: '2-digit' }).format(new Date()),
@@ -4069,6 +4117,36 @@ export async function handlePublicWorkOrderAction(req: Request, res: Response) {
       message: 'Please activate your operator profile with your 4-digit PIN first.',
     });
     return;
+  }
+
+  // Force-close overdue/old MOs guard: block starting newer non-overdue MOs until overdue/old MOs are closed
+  if (action === 'start') {
+    try {
+      const featureFlags = await getShopFloorFeatureFlags();
+      if (featureFlags['force-close-overdue']) {
+        const cachedShared = await shopFloorCache.getOrFetchTieredSWR(
+          'shop-floor:shared-work-orders:v1',
+          3 * 60 * 1000,
+          30 * 60 * 1000,
+          async () => ({ workOrders: [] }),
+        );
+        const overdueOrders = getForceCloseOverdueOrders(cachedShared?.workOrders || []);
+        const isTargetOverdue = overdueOrders.some((o: any) => Number(o.id) === moId);
+        if (overdueOrders.length > 0 && !isTargetOverdue) {
+          res.status(423).json({
+            ok: false,
+            code: 'force_close_overdue_required',
+            overdueCount: overdueOrders.length,
+            message:
+              `Action Blocked: Please close the ${overdueOrders.length} overdue/old manufacturing order(s) first before starting new jobs. ` +
+              `/ Hatua Imezuiwa: Tafadhali maliza na ufunge kazi ${overdueOrders.length} zilizochelewa au za zamani kwanza kabla ya kuanza kazi mpya.`,
+          });
+          return;
+        }
+      }
+    } catch (_guardErr) {
+      // Non-fatal: do not crash action if cache lookup fails
+    }
   }
 
   // Check if an action on this work order is already in-flight / syncing in locked mode

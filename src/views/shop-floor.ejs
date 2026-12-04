@@ -70,10 +70,95 @@
 
   <%- include('partials/shop-floor-nav', { activeShopFloorTab: 'dashboard' }) %>
 
-  <section class="shop-app-launcher mb-4" aria-labelledby="shopAppsHeading">
+  <%
+    const authOverdueClearanceOrders = (data.workOrders || []).filter((wo) => {
+      if (!wo || wo.state === 'done' || wo.state === 'cancel') return false;
+      if (wo.isOverdue) return true;
+      const rawDt = String(wo.dateStart || wo.createDate || wo.createdAt || '').trim();
+      if (!rawDt) return false;
+      const parsedMs = Date.parse(rawDt.includes('T') ? rawDt : rawDt.replace(' ', 'T') + 'Z');
+      return Number.isFinite(parsedMs) && (Date.now() - parsedMs >= 48 * 60 * 60 * 1000);
+    });
+    const isAuthForceGateActive = Boolean(resolvedFeatureFlags['force-close-overdue']) && authOverdueClearanceOrders.length > 0;
+  %>
+
+  <% if (isAuthForceGateActive) { %>
+    <section id="authForceCloseOverdueGate" class="mb-4" aria-label="Mandatory Overdue Clearance">
+      <div class="card border-0 rounded-4 shadow-sm overflow-hidden" style="border: 2px solid #dc2626 !important;">
+        <div class="p-3 p-md-4 text-white" style="background: linear-gradient(135deg, #991b1b 0%, #dc2626 100%);">
+          <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+            <span class="badge rounded-pill bg-white text-danger fw-bold px-3 py-1" style="font-size:0.74rem;">
+              🔒 MANDATORY CLEARANCE · HATUA YA LAZIMA
+            </span>
+            <span class="badge rounded-pill bg-warning text-dark fw-bold px-3 py-1" style="font-size:0.76rem;">
+              <%= authOverdueClearanceOrders.length %> Overdue / Old Job<%= authOverdueClearanceOrders.length === 1 ? '' : 's' %> · Zilizobaki
+            </span>
+          </div>
+          <h2 class="h5 fw-bold mb-1">Close Overdue &amp; Old Manufacturing Orders to Continue</h2>
+          <p class="small mb-2" style="opacity:0.95;">
+            Too many old unfinished jobs have not been cleared for long. Finish and close all
+            <strong><%= authOverdueClearanceOrders.length %></strong> overdue/old order(s) below before continuing to use the rest of the screen.
+          </p>
+          <hr class="my-2" style="border-color:rgba(255,255,255,0.3);" />
+          <h3 class="h6 fw-bold mb-1">Funga Kazi Zilizochelewa na za Zamani Ili Kuendelea</h3>
+          <p class="small mb-0" style="opacity:0.95;">
+            Kuna kazi nyingi za zamani ambazo hazijafungwa kwa muda mrefu. Lazima umalize na ufunge kazi zote
+            <strong><%= authOverdueClearanceOrders.length %></strong> zilizo hapa chini kabla ya kuendelea kutumia skrini hii.
+          </p>
+        </div>
+        <div class="p-3 bg-white">
+          <div class="list-group list-group-flush">
+            <% authOverdueClearanceOrders.forEach((wo) => { %>
+              <div class="list-group-item px-2 py-2.5 d-flex flex-wrap align-items-center justify-content-between gap-2">
+                <div>
+                  <span class="badge rounded-pill bg-danger-subtle text-danger border border-danger-subtle me-1" style="font-size:0.66rem;">OVERDUE · IMECHELEWA</span>
+                  <strong class="text-dark"><%= wo.name %></strong>
+                  <% if (wo.client) { %><span class="text-muted small ms-1">· <%= wo.client %></span><% } %>
+                  <div class="small text-secondary"><%= wo.product %> (<%= wo.produced %>/<%= wo.qty %>)</div>
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-danger rounded-pill fw-bold px-3"
+                  data-mo-action
+                  data-bs-toggle="modal"
+                  data-bs-target="#manufacturingOrderActionModal"
+                  data-mo-id="<%= wo.id %>"
+                  data-mo-name="<%= wo.name %>"
+                  data-mo-product="<%= wo.product %>"
+                  data-mo-state="<%= wo.state %>"
+                  data-stock-status="<%= wo.stockStatus %>"
+                >
+                  Open &amp; Close / Fungua na Ufunge
+                </button>
+              </div>
+            <% }); %>
+          </div>
+          <% if (resolvedCanManageFeatures) { %>
+            <div class="mt-3 pt-2 border-top d-flex justify-content-between align-items-center flex-wrap gap-2">
+              <span class="small text-muted">Admin note: You can turn off the Force Switch in Manage Apps.</span>
+              <button type="button" class="btn btn-sm btn-outline-danger rounded-pill fw-semibold" data-bs-toggle="offcanvas" data-bs-target="#manageShopApps">
+                <i class="bi bi-sliders me-1"></i> Manage Force Switch
+              </button>
+            </div>
+          <% } %>
+        </div>
+      </div>
+    </section>
+  <% } %>
+
+  <section class="shop-app-launcher mb-4" aria-labelledby="shopAppsHeading" style="<%= (isAuthForceGateActive && !resolvedCanManageFeatures) ? 'display:none;' : '' %>">
     <div class="d-flex flex-wrap justify-content-between align-items-end gap-3 mb-3">
       <div><div class="text-uppercase fw-bold mb-1" style="color:#0f766e;font-size:.7rem;letter-spacing:.12em">Shop Floor Apps</div><h1 id="shopAppsHeading" class="h3 mb-1 fw-bold" style="color:#0f172a;scroll-margin-top:6.5rem">What would you like to do?</h1><p class="text-muted mb-0 small">Open a work area or operation directly.</p></div>
-      <% if (resolvedCanManageFeatures) { %><button type="button" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-2 px-3" data-bs-toggle="offcanvas" data-bs-target="#manageShopApps"><i class="bi bi-sliders"></i> Manage Apps</button><% } %>
+      <% if (resolvedCanManageFeatures) { %>
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+          <% if (resolvedFeatureFlags['force-close-overdue']) { %>
+            <span class="badge rounded-pill bg-danger text-white fw-bold px-3 py-2" style="font-size: 0.74rem;">
+              🔒 Force Close Overdue: ON
+            </span>
+          <% } %>
+          <button type="button" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-2 px-3" data-bs-toggle="offcanvas" data-bs-target="#manageShopApps"><i class="bi bi-sliders"></i> Manage Apps</button>
+        </div>
+      <% } %>
     </div>
     <div class="shop-app-grid">
       <% enabledLauncherApps.forEach((app) => { %>
@@ -98,7 +183,23 @@
       <div class="offcanvas-header border-bottom"><div><h2 class="offcanvas-title h5 fw-bold mb-1" id="manageShopAppsLabel">Manage Shop Floor Apps</h2><div class="text-muted small">Enable or disable apps for all users.</div></div><button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button></div>
       <form method="post" action="/shop-floor/features" class="offcanvas-body d-flex flex-column p-0">
         <input type="hidden" name="_csrf" value="<%= csrfToken || '' %>" />
-        <div class="flex-grow-1 px-4 py-2"><% launcherApps.forEach((app) => { %><label class="d-flex align-items-center gap-3 py-3 border-bottom" for="feature-<%= app.key %>"><span class="shop-app-icon shop-app-icon-sm" style="--app-color:<%= app.color %>;--app-tint:<%= app.tint %>"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="<%= app.iconPath %>" /></svg></span><span class="flex-grow-1"><strong class="d-block"><%= app.label %></strong><small class="text-muted"><%= app.subtitle %></small></span><span class="form-check form-switch m-0"><input class="form-check-input" type="checkbox" role="switch" name="<%= app.key %>" id="feature-<%= app.key %>" <%= resolvedFeatureFlags[app.key] ? 'checked' : '' %>></span></label><% }) %></div>
+        <div class="flex-grow-1 px-4 py-2">
+          <div class="p-3 my-2 rounded-3" style="background:#fef2f2;border:1.5px solid #fca5a5;">
+            <label class="d-flex align-items-center gap-3 m-0" for="feature-force-close-overdue" style="cursor:pointer;">
+              <span class="shop-app-icon shop-app-icon-sm" style="--app-color:#dc2626;--app-tint:#fee2e2">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" /></svg>
+              </span>
+              <span class="flex-grow-1">
+                <strong class="d-block text-danger">Force Close Overdue &amp; Old MOs</strong>
+                <small class="text-muted d-block">Block Shop Floor until overdue/old (&gt;48h) unfinished jobs are closed. (EN &amp; Kiswahili)</small>
+              </span>
+              <span class="form-check form-switch m-0">
+                <input class="form-check-input" type="checkbox" role="switch" name="force-close-overdue" id="feature-force-close-overdue" <%= resolvedFeatureFlags['force-close-overdue'] ? 'checked' : '' %>>
+              </span>
+            </label>
+          </div>
+          <% launcherApps.forEach((app) => { %><label class="d-flex align-items-center gap-3 py-3 border-bottom" for="feature-<%= app.key %>"><span class="shop-app-icon shop-app-icon-sm" style="--app-color:<%= app.color %>;--app-tint:<%= app.tint %>"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="<%= app.iconPath %>" /></svg></span><span class="flex-grow-1"><strong class="d-block"><%= app.label %></strong><small class="text-muted"><%= app.subtitle %></small></span><span class="form-check form-switch m-0"><input class="form-check-input" type="checkbox" role="switch" name="<%= app.key %>" id="feature-<%= app.key %>" <%= resolvedFeatureFlags[app.key] ? 'checked' : '' %>></span></label><% }) %>
+        </div>
         <div class="p-4 border-top bg-white"><button class="btn btn-primary w-100" type="submit"><i class="bi bi-floppy me-2"></i>Save Changes</button></div>
       </form>
     </div>

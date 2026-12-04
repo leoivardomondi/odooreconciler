@@ -539,8 +539,128 @@
   </div>
   </div>
 
+  <%
+    const isForceOverdueGateActive =
+      typeof forceCloseOverdueEnabled !== 'undefined' &&
+      Boolean(forceCloseOverdueEnabled) &&
+      typeof overdueClearanceOrders !== 'undefined' &&
+      Array.isArray(overdueClearanceOrders) &&
+      overdueClearanceOrders.length > 0;
+  %>
+
+  <% if (isForceOverdueGateActive) { %>
+    <section id="forceCloseOverdueGate" class="mb-4" aria-label="Mandatory Overdue Orders Clearance">
+      <div class="card border-0 rounded-4 shadow-lg overflow-hidden" style="border: 2px solid #dc2626 !important;">
+        <div class="p-4 text-white" style="background: linear-gradient(135deg, #991b1b 0%, #dc2626 100%);">
+          <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+            <span class="badge rounded-pill bg-white text-danger fw-bold px-3 py-1.5" style="font-size: 0.76rem; letter-spacing: 0.04em;">
+              🔒 MANDATORY CLEARANCE · HATUA YA LAZIMA
+            </span>
+            <span class="badge rounded-pill bg-warning text-dark fw-bold px-3 py-1.5" style="font-size: 0.78rem;">
+              <%= overdueClearanceOrders.length %> <%= overdueClearanceOrders.length === 1 ? 'Overdue / Old Job' : 'Overdue / Old Jobs' %> Remaining · Zilizobaki
+            </span>
+          </div>
+          <h2 class="h4 fw-bold mb-1">
+            Close Overdue &amp; Old Manufacturing Orders to Continue
+          </h2>
+          <p class="mb-2 small" style="opacity: 0.95; font-size: 0.92rem;">
+            Too many old unfinished jobs have remained open for too long. You <strong>must finish and close</strong> all
+            <strong><%= overdueClearanceOrders.length %></strong> overdue/old order(s) below before you can continue using the rest of the Shop Floor screen.
+          </p>
+          <hr class="my-2" style="border-color: rgba(255,255,255,0.28);" />
+          <h3 class="h5 fw-bold mb-1">
+            Funga Kazi Zilizochelewa na za Zamani Ili Kuendelea
+          </h3>
+          <p class="mb-0 small" style="opacity: 0.95; font-size: 0.92rem;">
+            Kuna kazi nyingi za zamani ambazo hazijamalizika kwa muda mrefu. <strong>Lazima umalize na ufunge</strong> kazi zote
+            <strong><%= overdueClearanceOrders.length %></strong> zilizo hapa chini kabla ya kuendelea kutumia sehemu nyingine ya skrini ya Shop Floor.
+          </p>
+        </div>
+
+        <div class="p-3 p-md-4 bg-white">
+          <div class="row g-3">
+            <% overdueClearanceOrders.forEach((wo) => {
+                 const isProgress = wo.state === 'progress';
+                 const isPaused = wo.state === 'paused';
+                 const isSyncing = Boolean(wo.syncLocked || wo.isSyncing);
+            %>
+              <div class="col-12 col-md-6 col-xl-4">
+                <div class="wo-card state-<%= wo.state %>" style="border: 1.5px solid #fca5a5; background: #fffafa;" data-wo-id="<%= wo.id %>">
+                  <div>
+                    <div class="d-flex justify-content-between align-items-start gap-2 mb-1.5">
+                      <div>
+                        <span class="badge rounded-pill bg-danger text-white fw-bold me-1" style="font-size: 0.66rem;">
+                          OVERDUE · IMECHELEWA
+                        </span>
+                        <span class="fw-bold text-dark" style="font-size: 0.94rem;"><%= wo.name %></span>
+                        <% if (wo.origin) { %>
+                          <span class="badge bg-light text-secondary border rounded-pill ms-1 fw-semibold" style="font-size: 0.68rem;"><%= wo.origin %></span>
+                        <% } %>
+                      </div>
+                      <span class="badge rounded-pill bg-light text-dark border fw-semibold" style="font-size: 0.70rem;">
+                        <%= wo.area || 'Shop Floor' %>
+                      </span>
+                    </div>
+
+                    <div class="small fw-bold text-danger-emphasis mb-1" style="font-size: 0.8rem;">
+                      Client / Mteja: <%= wo.client || 'Direct / Unassigned' %>
+                    </div>
+                    <h4 class="h6 fw-semibold text-dark mb-2" style="font-size: 0.88rem; line-height: 1.35;">
+                      <%= wo.product %>
+                    </h4>
+                    <div class="d-flex flex-wrap gap-2 small text-muted mb-3" style="font-size: 0.76rem;">
+                      <span>Qty / Idadi: <strong><%= wo.produced || 0 %> / <%= wo.qty %></strong></span>
+                      <% if (wo.dateStart || wo.createDate) { %>
+                        <span>· Date / Tarehe: <strong><%= String(wo.dateStart || wo.createDate).slice(0, 10) %></strong></span>
+                      <% } %>
+                    </div>
+                  </div>
+
+                  <div class="d-flex align-items-center gap-2 pt-2 border-top" data-wo-actions-container="<%= wo.id %>">
+                    <% if (isSyncing) { %>
+                      <button type="button" class="btn btn-sm btn-secondary rounded-pill w-100 fw-bold" disabled>
+                        🔒 Syncing... / Inasawazisha...
+                      </button>
+                    <% } else if (isProgress) { %>
+                      <button type="button" class="btn btn-odoo-pause flex-grow-1 action-pause-btn" data-wo-id="<%= wo.id %>" data-mo-name="<%= wo.name %>">
+                        ⏸ Pause / Simamisha
+                      </button>
+                      <button type="button" class="btn btn-odoo-finish flex-grow-1 action-finish-btn" data-wo-id="<%= wo.id %>" data-mo-name="<%= wo.name %>">
+                        ✓ Finish / Maliza
+                      </button>
+                    <% } else if (isPaused) { %>
+                      <button type="button" class="btn btn-odoo-start flex-grow-1 action-start-btn" data-wo-id="<%= wo.id %>" data-mo-name="<%= wo.name %>" data-stock-status="<%= wo.stockStatus %>">
+                        ▶ Resume / Endelea
+                      </button>
+                      <button type="button" class="btn btn-odoo-finish flex-grow-1 action-finish-btn" data-wo-id="<%= wo.id %>" data-mo-name="<%= wo.name %>">
+                        ✓ Finish / Maliza
+                      </button>
+                    <% } else { %>
+                      <button type="button" class="btn btn-odoo-start flex-grow-1 action-start-btn" data-wo-id="<%= wo.id %>" data-mo-name="<%= wo.name %>" data-stock-status="<%= wo.stockStatus %>">
+                        ▶ Start / Anza
+                      </button>
+                      <button type="button" class="btn btn-odoo-finish flex-grow-1 action-finish-btn" data-wo-id="<%= wo.id %>" data-mo-name="<%= wo.name %>">
+                        ✓ Finish / Maliza
+                      </button>
+                    <% } %>
+                  </div>
+                </div>
+              </div>
+            <% }); %>
+          </div>
+
+          <div class="mt-4 p-3 rounded-3 text-center small fw-semibold" style="background: #fef2f2; color: #991b1b; border: 1px dashed #fca5a5;">
+            🔒 The rest of the Shop Floor screen is locked until all <%= overdueClearanceOrders.length %> overdue/old job(s) above are closed.
+            <br />
+            🔒 Sehemu nyingine ya skrini ya Shop Floor imefungwa hadi kazi zote <%= overdueClearanceOrders.length %> hapo juu zimalizwe na kufungwa.
+          </div>
+        </div>
+      </div>
+    </section>
+  <% } %>
+
   <!-- Operation Areas Container -->
-  <div id="operationAreasContainer">
+  <div id="operationAreasContainer" style="<%= isForceOverdueGateActive ? 'display:none;' : '' %>">
     <% if (!areaGroups || areaGroups.length === 0) { %>
       <div class="card border-0 rounded-4 shadow-sm p-5 text-center bg-white">
         <h4 class="fw-bold mb-1">No active work orders found</h4>

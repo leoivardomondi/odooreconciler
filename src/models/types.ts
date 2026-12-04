@@ -274,7 +274,8 @@ export type ShopFloorFeatureKey =
   | 'payroll'
   | 'table-saw'
   | 'edge-banding'
-  | 'panel-rack';
+  | 'panel-rack'
+  | 'force-close-overdue';
 
 export type ShopFloorFeatureFlags = Record<ShopFloorFeatureKey, boolean>;
 
