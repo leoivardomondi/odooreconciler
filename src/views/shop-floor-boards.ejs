@@ -563,7 +563,7 @@
                         data-qty-reserved="<%= item.qtyReserved || '' %>"
                         data-mo-id="<%= item.moId || '' %>"
                         data-mo-name="<%= item.moName || '' %>"
-                        title="Fill form with <%= client %> and <%= item.component %> (<%= item.qtyNeeded %> boards)">
+                        title="Fill form with <%= client %> and <%= item.component %>">
                         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5" style="flex-shrink:0;"><polyline points="20 6 9 17 4 12"/></svg>
                         <span>Fill Form</span>
                       </button>
@@ -612,8 +612,7 @@
                                                                               <span
                                                                                 class="badge rounded-pill bg-warning-subtle text-warning-emphasis border border-warning-subtle px-2 py-0.5 ms-1"
                                                                                 style="font-size: 0.68rem;">
-                                                                                Syncing <%= item.syncingQty ? '(' +
-                                                                                  item.syncingQty + ')' : '' %>
+                                                                                Syncing
                                                                               </span>
                                                                               <% } %>
                                                                             <div class="stock-alert-badges action-badges-container">
@@ -629,20 +628,13 @@
                                                                                 </span>
                                                                                 <% } else if (item.qtyReserved && item.qtyReserved > 0) { %>
                                                                                   <span
-                                                                                    class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill fw-bold">Balance:
-                                                                                    <%= item.qtyNeeded %> needed</span>
-                                                                                  <span
                                                                                     class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle rounded-pill"
                                                                                     style="font-size:0.68rem;">
-                                                                                    <%= item.qtyReserved %> of <%=
-                                                                                        item.totalNeeded ||
-                                                                                        (item.qtyNeeded +
-                                                                                        item.qtyReserved) %> logged
+                                                                                    Partially logged
                                                                                   </span>
                                                                                   <% } else { %>
                                                                                     <span
-                                                                                      class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill <%= item.isMoClosed ? 'border-danger text-danger fw-bold' : '' %>">Need:
-                                                                                      <%= item.qtyNeeded %></span>
+                                                                                      class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill <%= item.isMoClosed ? 'border-danger text-danger fw-bold' : '' %>">Count required</span>
                                                                                     <% } %>
                                                                             </div>
                                                                           </div>
@@ -660,7 +652,7 @@
                                                                                 data-qty-reserved="<%= item.qtyReserved || '' %>"
                                                                                 data-mo-id="<%= item.moId || '' %>"
                                                                                 data-mo-name="<%= item.moName || '' %>"
-                                                                                title="Fill form with <%= item.component %> (<%= item.qtyNeeded %> boards)">
+                                                                                title="Fill form with <%= item.component %>">
                                                                                 <svg viewBox="0 0 24 24"
                                                                                   width="12" height="12"
                                                                                   fill="none"
@@ -686,9 +678,7 @@
                                                                                   item.qtyReserved> 0) { %>
                                                                                   · <span
                                                                                     class="fw-semibold text-danger-emphasis">⚠️
-                                                                                    Partial: <%= item.qtyReserved %>
-                                                                                      logged, balance <%= item.qtyNeeded
-                                                                                        %> unlogged</span>
+                                                                                    Partially logged</span>
                                                                                   <% } else if (item.isSyncing) { %>
                                                                                     · <span
                                                                                       class="text-warning-emphasis fw-bold">⏳
@@ -862,7 +852,7 @@
                                     Number of Full Boards <span class="text-danger">*</span>
                                   </label>
                                   <input type="text" inputmode="numeric" pattern="[0-9]*" name="quantity" id="intakeQty"
-                                    class="form-control" placeholder="How many full boards were brought in..."
+                                    class="form-control" placeholder="Enter the number of full boards you counted"
                                     autocomplete="off" required
                                     style="font-size: 1rem; padding: 0.65rem 0.75rem; transition: border-color 0.15s, box-shadow 0.15s, color 0.15s;">
                                   <div class="invalid-feedback" id="qtyFeedback">Only full boards can be logged. Offcuts
@@ -870,14 +860,14 @@
                                   <div class="text-muted mt-1" id="qtyCurrentStock"
                                     style="font-size: 0.75rem; display: none;"></div>
 
-                                  <!-- Instant Plain-English Short-Intake Prompt (Shown only when entered qty < required qty) -->
+                                  <!-- Ask about later deliveries only after the operator submits a count. -->
                                   <div id="expectingMorePrompt" class="d-none mt-2 p-3 rounded-3 border" data-answered="false"
                                     style="background: #eff6ff; border-color: #93c5fd !important;">
                                     <div class="fw-bold text-dark mb-1" style="font-size: 0.92rem;">
                                       Are you expecting more boards?
                                     </div>
                                     <div id="expectingMoreSummary" class="small text-secondary mb-2" style="line-height: 1.4;">
-                                      You are logging fewer boards than required. Are you expecting the rest later?
+                                      Will more boards arrive for this job?
                                     </div>
                                     <div class="d-flex flex-wrap gap-2">
                                       <button type="button" id="btnExpectingMoreYes"
@@ -1849,10 +1839,9 @@
           });
         }
 
-        // Instant Plain-English Short-Intake ("Expecting More Boards?") Prompt & Floating + FAB
+        // Short-intake follow-up
         var lastFetchedRequirements = [];
         var expectingMorePrompt = document.getElementById('expectingMorePrompt');
-        var expectingMoreSummary = document.getElementById('expectingMoreSummary');
         var btnExpectingMoreYes = document.getElementById('btnExpectingMoreYes');
         var btnExpectingMoreNo = document.getElementById('btnExpectingMoreNo');
         var expectingMoreFeedback = document.getElementById('expectingMoreFeedback');
@@ -1935,17 +1924,14 @@
 
         function updateExpectingMoreFeedbackText() {
           if (!expectingMoreFeedback || !expectingMorePrompt || expectingMorePrompt.dataset.answered !== 'true') return;
-          var entered = Number((intakeQtyInput ? intakeQtyInput.value : '').trim());
-          var expected = resolveExpectedQtyForCurrentSelection() || 0;
-          var remaining = Math.max(0, expected - (Number.isFinite(entered) ? entered : 0));
           var isExpectingMore = expectingMoreInput && expectingMoreInput.value === 'true';
           expectingMoreFeedback.classList.remove('d-none');
           if (isExpectingMore) {
             expectingMoreFeedback.style.color = '#1d4ed8';
-            expectingMoreFeedback.textContent = 'System will keep the remaining ' + remaining + ' board' + (remaining === 1 ? '' : 's') + ' open until they arrive.';
+            expectingMoreFeedback.textContent = 'This job will stay open for the remaining boards.';
           } else {
             expectingMoreFeedback.style.color = '#15803d';
-            expectingMoreFeedback.textContent = "Got it — no backorder will be created and this job won't ask for the remaining " + remaining + ' board' + (remaining === 1 ? '' : 's') + '.';
+            expectingMoreFeedback.textContent = 'No backorder will be created for this job.';
           }
         }
 
@@ -1967,18 +1953,14 @@
           updateExpectingMoreFeedbackText();
         }
 
-        function updateExpectingMorePrompt() {
+        function updateExpectingMorePrompt(submitting) {
           if (!expectingMorePrompt) return;
           var raw = intakeQtyInput ? intakeQtyInput.value.trim() : '';
-          var validWhole = /^[1-9]\d*$/.test(raw);
+          var validWhole = /^\d+$/.test(raw) && Number(raw) > 0;
           var entered = validWhole ? Number(raw) : 0;
-          var expected = resolveExpectedQtyForCurrentSelection();
+          var expected = submitting ? resolveExpectedQtyForCurrentSelection() : 0;
 
           if (validWhole && expected && expected > 0 && entered < expected) {
-            var remaining = expected - entered;
-            if (expectingMoreSummary) {
-              expectingMoreSummary.innerHTML = 'You are logging <strong>' + entered + '</strong> of <strong>' + expected + '</strong> required boards (<strong>' + remaining + '</strong> remaining). Are you expecting more boards later?';
-            }
             expectingMorePrompt.classList.remove('d-none');
             updateExpectingMoreFeedbackText();
           } else {
@@ -2945,7 +2927,7 @@
                 <div class="d-flex justify-content-between align-items-center mb-1">
                   <span class="fw-bold text-dark" style="font-size: 0.8rem;">${req.moName}</span>
                   <span class="badge rounded-pill px-2 py-1" style="background-color: #e0e7ff; color: #4f46e5; font-size: 0.68rem; font-weight: 600;">
-                    Needs ${req.qtyMissing} units
+                    Count required
                   </span>
                 </div>
                 <div class="text-muted small mb-1" style="font-size: 0.78rem;">
@@ -3495,7 +3477,7 @@
                       var badgesContainer = itemEl.querySelector('.action-badges-container');
                       if (badgesContainer) {
                         badgesContainer.innerHTML =
-                          '<span class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill fw-bold">Need: ' + newMissing + '</span>';
+                          '<span class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill fw-bold">Count required</span>';
                       }
                       var actionContainer = itemEl.querySelector('.action-container');
                       if (actionContainer) {
@@ -3509,7 +3491,7 @@
                           'data-qty="' + newMissing + '" ' +
                           'data-total-needed="' + totalNeeded + '" ' +
                           'data-qty-reserved="' + newReserved + '" ' +
-                          'title="Fill form with ' + newMissing + ' boards">' +
+                          'title="Fill form">' +
                           '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" style="flex-shrink:0;"><polyline points="20 6 9 17 4 12"/></svg>' +
                           '<span>Fill Form</span>' +
                           '</button>';
@@ -3739,6 +3721,7 @@
                 return;
               }
 
+              updateExpectingMorePrompt(true);
               if (expectingMorePrompt && !expectingMorePrompt.classList.contains('d-none') && expectingMorePrompt.dataset.answered !== 'true') {
                 if (expectingMoreRequiredError) expectingMoreRequiredError.classList.remove('d-none');
                 expectingMorePrompt.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -4000,8 +3983,7 @@
                       var badgesContainer = itemEl.querySelector('.action-badges-container');
                       if (badgesContainer) {
                         badgesContainer.innerHTML =
-                          '<span class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill fw-bold">Balance: ' + newBalance + ' needed</span>' +
-                          '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle rounded-pill" style="font-size:0.68rem;">' + newReserved + ' of ' + totalNeeded + ' logged</span>';
+                          '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle rounded-pill">Partially logged</span>';
                       }
                       var actionContainer = itemEl.querySelector('.action-container');
                       if (actionContainer) {
@@ -4015,7 +3997,7 @@
                           'data-qty="' + newBalance + '" ' +
                           'data-total-needed="' + totalNeeded + '" ' +
                           'data-qty-reserved="' + newReserved + '" ' +
-                          'title="Fill form with remaining balance of ' + newBalance + ' boards">' +
+                          'title="Fill form">' +
                           '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" style="flex-shrink:0;"><polyline points="20 6 9 17 4 12"/></svg>' +
                           '<span>Fill Form</span>' +
                           '</button>';
