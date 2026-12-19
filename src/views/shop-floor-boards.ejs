@@ -638,6 +638,14 @@
                                                                                     <span
                                                                                       class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill <%= item.isMoClosed ? 'border-danger text-danger fw-bold' : '' %>">Count required</span>
                                                                                     <% } %>
+                                                                              <% if (item.recheckHint) { %>
+                                                                                <span
+                                                                                  class="badge rounded-pill fw-bold"
+                                                                                  style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;font-size:0.68rem;"
+                                                                                  title="<%= item.recheckHint.requestNote %>">
+                                                                                  ⚠️ <%= item.recheckHint.badge %>
+                                                                                </span>
+                                                                              <% } %>
                                                                             </div>
                                                                           </div>
                                                                           <div class="d-flex align-items-center gap-2 action-container flex-shrink-0">
@@ -1551,6 +1559,15 @@
                                           item.retry_count || 1 %>
                                       </div>
                                       <% } %>
+                                    <% const logRecheckHint = (typeof recheckHintsByLogId !== 'undefined' && recheckHintsByLogId) ? recheckHintsByLogId[item.id] : null; %>
+                                    <% if (logRecheckHint) { %>
+                                      <span
+                                        class="badge rounded-pill fw-bold mt-1"
+                                        style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;font-size:0.68rem;"
+                                        title="<%= logRecheckHint.logNote %>">
+                                        ⚠️ <%= logRecheckHint.badge %>
+                                      </span>
+                                    <% } %>
                                   </div>
                                   <% if (isPendingClient && item.status !=='reverted' && !item.reverted_at) { %>
                                     <button type="button"

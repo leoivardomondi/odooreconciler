@@ -113,6 +113,7 @@ import { isAccountDeactivated } from '../utils/accountStatus';
 import { isExcludedFromBoardLogs, isExcludedFromOperators } from '../utils/shopFloorReporting';
 import { verifyEmployeeAttendancePin } from '../services/operatorPinVerificationService';
 import { findSimilarClientPartners } from '../services/similarClientNameService';
+import { computeBoardRecheckHints } from '../services/boardProductClassifier';
 import { getCustomerPartnerMirror } from '../models/repositories';
 import {
   authorizeShopFloorDevice,
@@ -3402,6 +3403,25 @@ async function handlePublicBoardLogs(req: Request, res: Response): Promise<void>
     }
 
     const customers = await getCustomersForPage().catch(() => []);
+    const publicPendingProcesses = await getPendingShopFloorProcesses().catch(() => []);
+    const publicRecheckHints = computeBoardRecheckHints({
+      expectedRequirements: publicPendingProcesses.map((p: any) => ({
+        key: `${p.mo_id}:${p.product_id}`,
+        partnerId: p.partner_id || null,
+        clientName: p.partner_name || null,
+        productId: p.product_id || null,
+        productName: p.product_name || '',
+        isFulfilled: p.status === 'loaded' || Number(p.qty_missing || 0) <= 0,
+      })),
+      loggedBoards: rawLogs.map((l: any) => ({
+        id: String(l.id),
+        partnerId: l.partner_id || null,
+        clientName: l.customer_name || null,
+        productId: l.product_id || null,
+        productName: l.product_name || '',
+        isReverted: Boolean(l.reverted_at) || String(l.status || '') === 'reverted',
+      })),
+    });
 
     res.render('public-board-logs', {
       pageTitle: 'Board Intake Logs',
@@ -3418,6 +3438,7 @@ async function handlePublicBoardLogs(req: Request, res: Response): Promise<void>
       initialSearch,
       todayDate,
       customers,
+      recheckHintsByLogId: publicRecheckHints.byLogId,
     });
   } catch (err) {
     console.error('[shopFloorRouter] Failed to render public board logs:', err);
@@ -4698,6 +4719,32 @@ router.get('/shop-floor/boards', async (req: Request, res: Response) => {
       void syncPendingProcessesFromOdoo(false).catch(() => null);
     }
 
+    // Compute "Recheck Type" / "Recheck Color" hints between pending board requests and active board logs
+    const allClientProcesses = await getPendingShopFloorProcesses().catch(() => pendingProcesses);
+    const boardRecheckHints = computeBoardRecheckHints({
+      expectedRequirements: allClientProcesses.map((p: any) => ({
+        key: `${p.mo_id}:${p.product_id}`,
+        partnerId: p.partner_id || null,
+        clientName: p.partner_name || null,
+        productId: p.product_id || null,
+        productName: p.product_name || '',
+        isFulfilled: p.status === 'loaded' || Number(p.qty_missing || 0) <= 0,
+      })),
+      loggedBoards: recentIntakes.map((l: any) => ({
+        id: String(l.id),
+        partnerId: l.partner_id || null,
+        clientName: l.customer_name || null,
+        productId: l.product_id || null,
+        productName: l.product_name || '',
+        isReverted: Boolean(l.reverted_at) || String(l.status || '') === 'reverted',
+      })),
+    });
+
+    const annotatedStockAlerts = localStockAlerts.map((alert: any) => {
+      const hint = boardRecheckHints.byExpectedKey[`${alert.moId}:${alert.productId}`] || null;
+      return hint ? { ...alert, recheckHint: hint } : alert;
+    });
+
     res.render('shop-floor-boards', {
       pageTitle: 'Board Intake & Auto-Reserve',
       appName: 'SHOP FLOOR',
@@ -4713,7 +4760,8 @@ router.get('/shop-floor/boards', async (req: Request, res: Response) => {
       searchQuery,
       boardLogPage,
       hasNextBoardLogPage,
-      stockAlerts: localStockAlerts,
+      stockAlerts: annotatedStockAlerts,
+      recheckHintsByLogId: boardRecheckHints.byLogId,
       boardLogEmail: normalizeBoardLogRecipients(settings.stock?.boardLogNotificationEmail),
       customers,
       selectedDate,

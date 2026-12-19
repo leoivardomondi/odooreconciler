@@ -354,3 +354,165 @@ export function assignBoardLinesToSheetMaterials<
 
   return result;
 }
+
+export interface BoardRecheckHint {
+  badge: 'Recheck Type' | 'Recheck Color';
+  expectedBoard: string;
+  loggedBoard: string;
+  requestNote: string;
+  logNote: string;
+}
+
+export interface BoardRecheckRequirementInput {
+  key: string;
+  partnerId?: number | null;
+  clientName?: string | null;
+  productId?: number | null;
+  productName: string;
+  isFulfilled?: boolean;
+}
+
+export interface BoardRecheckLogInput {
+  id: string;
+  partnerId?: number | null;
+  clientName?: string | null;
+  productId?: number | null;
+  productName: string;
+  isReverted?: boolean;
+}
+
+function makeClientGroupKey(partnerId?: number | null, clientName?: string | null): string {
+  const pid = Number(partnerId || 0);
+  if (pid > 0) return `id:${pid}`;
+  const clean = String(clientName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return clean && clean !== 'pending client matching' ? `name:${clean}` : '';
+}
+
+function isSameBoardSpec(
+  a: { productId?: number | null; productName: string },
+  b: { productId?: number | null; productName: string },
+): boolean {
+  if (a.productId && b.productId && Number(a.productId) > 0 && Number(a.productId) === Number(b.productId)) {
+    return true;
+  }
+  const attrA = extractBoardAttributes(a.productName);
+  const attrB = extractBoardAttributes(b.productName);
+  if (
+    attrA.colorFamily &&
+    attrB.colorFamily &&
+    attrA.colorFamily === attrB.colorFamily &&
+    attrA.substrate === attrB.substrate &&
+    attrA.thicknessMm === attrB.thicknessMm &&
+    areCompatibleFinishes(attrA.finish, attrB.finish)
+  ) {
+    return true;
+  }
+  return normalizeBoardProductName(a.productName) === normalizeBoardProductName(b.productName);
+}
+
+/**
+ * Compares each client's pending board requests against their active board logs:
+ * - If the logged board IS also expected by that client (even if already fulfilled), NO hint is emitted.
+ * - If the logged board is NOT expected by that client AND shares color with an unfulfilled request
+ *   but differs in substrate/type (e.g. Light Grey MDF 18mm vs Light Grey Particle 18mm) -> "Recheck Type".
+ * - If the logged board is NOT expected by that client AND shares substrate+thickness with an unfulfilled
+ *   request but differs in color (e.g. Light Grey MDF 18mm vs White MDF 18mm) -> "Recheck Color".
+ */
+export function computeBoardRecheckHints(input: {
+  expectedRequirements: BoardRecheckRequirementInput[];
+  loggedBoards: BoardRecheckLogInput[];
+}): {
+  byExpectedKey: Record<string, BoardRecheckHint>;
+  byLogId: Record<string, BoardRecheckHint>;
+} {
+  const byExpectedKey: Record<string, BoardRecheckHint> = {};
+  const byLogId: Record<string, BoardRecheckHint> = {};
+
+  const reqsByClient = new Map<string, BoardRecheckRequirementInput[]>();
+  for (const req of input.expectedRequirements || []) {
+    const cKey = makeClientGroupKey(req.partnerId, req.clientName);
+    if (!cKey || !req.productName) continue;
+    if (!reqsByClient.has(cKey)) reqsByClient.set(cKey, []);
+    reqsByClient.get(cKey)!.push(req);
+  }
+
+  const logsByClient = new Map<string, BoardRecheckLogInput[]>();
+  for (const log of input.loggedBoards || []) {
+    if (log.isReverted) continue;
+    const cKey = makeClientGroupKey(log.partnerId, log.clientName);
+    if (!cKey || !log.productName) continue;
+    if (!logsByClient.has(cKey)) logsByClient.set(cKey, []);
+    logsByClient.get(cKey)!.push(log);
+  }
+
+  for (const [cKey, allClientReqs] of reqsByClient.entries()) {
+    const clientLogs = logsByClient.get(cKey) || [];
+    if (!clientLogs.length) continue;
+
+    // Only consider logs that do NOT match ANY expected board for this client
+    // ("but if both are expected it's different")
+    const unexpectedLogs = clientLogs.filter(
+      (log) => !allClientReqs.some((req) => isSameBoardSpec(log, req)),
+    );
+    if (!unexpectedLogs.length) continue;
+
+    const pendingReqs = allClientReqs.filter((req) => !req.isFulfilled);
+    if (!pendingReqs.length) continue;
+
+    for (const req of pendingReqs) {
+      const reqAttr = extractBoardAttributes(req.productName);
+      for (const log of unexpectedLogs) {
+        const logAttr = extractBoardAttributes(log.productName);
+
+        const sameColor = Boolean(
+          reqAttr.colorFamily &&
+          logAttr.colorFamily &&
+          (reqAttr.colorFamily === logAttr.colorFamily ||
+            reqAttr.colorFamily.includes(logAttr.colorFamily) ||
+            logAttr.colorFamily.includes(reqAttr.colorFamily)),
+        );
+        const differentSubstrate =
+          reqAttr.substrate !== 'other' &&
+          logAttr.substrate !== 'other' &&
+          reqAttr.substrate !== logAttr.substrate;
+        const differentThickness =
+          reqAttr.thicknessMm !== null &&
+          logAttr.thicknessMm !== null &&
+          reqAttr.thicknessMm !== logAttr.thicknessMm;
+        const sameSubstrate =
+          reqAttr.substrate !== 'other' &&
+          logAttr.substrate !== 'other' &&
+          reqAttr.substrate === logAttr.substrate;
+        const sameThickness =
+          reqAttr.thicknessMm === null ||
+          logAttr.thicknessMm === null ||
+          reqAttr.thicknessMm === logAttr.thicknessMm;
+
+        let badge: BoardRecheckHint['badge'] | null = null;
+        if (sameColor && (differentSubstrate || differentThickness)) {
+          badge = 'Recheck Type';
+        } else if (!sameColor && sameSubstrate && sameThickness && reqAttr.colorFamily && logAttr.colorFamily) {
+          badge = 'Recheck Color';
+        }
+
+        if (badge) {
+          const hint: BoardRecheckHint = {
+            badge,
+            expectedBoard: req.productName,
+            loggedBoard: log.productName,
+            requestNote: `${badge} (${log.productName} logged)`,
+            logNote: `${badge} (${req.productName} expected)`,
+          };
+          if (!byExpectedKey[req.key] || badge === 'Recheck Type') {
+            byExpectedKey[req.key] = hint;
+          }
+          if (!byLogId[log.id] || badge === 'Recheck Type') {
+            byLogId[log.id] = hint;
+          }
+        }
+      }
+    }
+  }
+
+  return { byExpectedKey, byLogId };
+}

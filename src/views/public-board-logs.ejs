@@ -415,6 +415,15 @@
                                         ⏳ Syncing
                                       </span>
                                       <% } %>
+                          <% const pubRecheckHint = (typeof recheckHintsByLogId !== 'undefined' && recheckHintsByLogId) ? recheckHintsByLogId[item.id] : null; %>
+                          <% if (pubRecheckHint) { %>
+                            <span
+                              class="badge rounded-pill fw-bold ms-1"
+                              style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;font-size:0.70rem;"
+                              title="<%= pubRecheckHint.logNote %>">
+                              ⚠️ <%= pubRecheckHint.badge %>
+                            </span>
+                          <% } %>
                           </div>
                           <% if (isPendingClient && status !=='reverted' && !item.reverted_at) { %>
                             <button type="button"
