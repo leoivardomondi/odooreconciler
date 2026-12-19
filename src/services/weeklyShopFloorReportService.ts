@@ -834,12 +834,51 @@ function diffDaysBetweenDates(olderDateStr: string, referenceDateStr: string): n
   return Math.max(0, Math.floor((refMs - olderMs) / 86400000));
 }
 
+export function isLeoivardOmondiName(name: string | null | undefined): boolean {
+  const normalized = String(name || '').trim().toLowerCase();
+  return /\bleoivard\b/.test(normalized);
+}
+
+function isActivityAssignedToLeoivard(
+  act: { user_id?: [number, string] | false | null },
+  leoivardUserIds: Set<number>,
+): boolean {
+  if (!Array.isArray(act.user_id)) return false;
+  const assigneeId = Number(act.user_id[0] || 0);
+  const assigneeName = String(act.user_id[1] || '');
+  return (assigneeId > 0 && leoivardUserIds.has(assigneeId)) || isLeoivardOmondiName(assigneeName);
+}
+
+function activityMentionsNoInvoiceOrNoJobSummary(act: {
+  summary?: string | false;
+  note?: string | false;
+  activity_type_id?: [number, string] | false;
+}): boolean {
+  const text = [
+    String(act.summary || ''),
+    String(act.note || '').replace(/<[^>]+>/g, ' '),
+    Array.isArray(act.activity_type_id) ? String(act.activity_type_id[1] || '') : '',
+  ]
+    .join(' ')
+    .toLowerCase();
+  return (
+    /\bno[\s_-]*invoice\b/.test(text) ||
+    /\bmissing[\s_-]*invoice\b/.test(text) ||
+    /\bcreate[\s_-]+customer[\s_-]+invoice\b/.test(text) ||
+    /\bno[\s_-]*job[\s_-]*summary\b/.test(text) ||
+    /\bmissing[\s_-]*job[\s_-]*summary\b/.test(text) ||
+    /\bwaiting[\s_-]+for[\s_-]+job[\s_-]+summary\b/.test(text) ||
+    /\bjob[\s_-]*summary\b/.test(text)
+  );
+}
+
 export function summarizeSalesOrdersBillingBacklog(input: {
   baselineDate: string;
   reportStart: string;
   reportEnd: string;
   oldOrderThresholdDays?: number;
   salesUsers: Array<{ id: number; name: string }>;
+  leoivardUserIds?: number[];
   saleOrders: Array<{
     id: number;
     name: string;
@@ -868,12 +907,17 @@ export function summarizeSalesOrdersBillingBacklog(input: {
   activities: Array<{
     id: number;
     summary?: string | false;
+    note?: string | false;
     activity_type_id?: [number, string] | false;
     date_deadline?: string | false;
     state?: string | false;
+    user_id?: [number, string] | false;
   }>;
 }): SalesTeamBillingBacklogReport {
   const oldThreshold = Math.max(1, Number(input.oldOrderThresholdDays || OLD_BILLING_ORDER_AGE_DAYS));
+  const leoivardUserIdSet = new Set<number>(
+    (input.leoivardUserIds || []).map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0),
+  );
   const invoiceMap = new Map<number, (typeof input.invoices)[number]>();
   for (const inv of input.invoices || []) {
     invoiceMap.set(inv.id, inv);
@@ -980,7 +1024,21 @@ export function summarizeSalesOrdersBillingBacklog(input: {
 
     const soActIds = Array.isArray(so.activity_ids) ? so.activity_ids : [];
     const invActIds = nonCancelledCustomerInvoices.flatMap((inv) => (Array.isArray(inv.activity_ids) ? inv.activity_ids : []));
-    const actInfo = pickTopActivity([...new Set([...soActIds, ...invActIds])]);
+    const allOpenActIds = [...new Set([...soActIds, ...invActIds])];
+    const allOpenActivities = allOpenActIds
+      .map((id) => activityMap.get(id))
+      .filter((a): a is NonNullable<typeof a> => Boolean(a));
+
+    // Exclude from Sharon & Candy's report if an activity was later created for Leoivard Omondi
+    // on an SO that falls under No Invoice or No Job Summary.
+    const hasLeoivardActivity = allOpenActivities.some((act) => isActivityAssignedToLeoivard(act, leoivardUserIdSet));
+    const fallsUnderNoInvoiceOrNoJobSummary =
+      lacksInvoice || allOpenActivities.some((act) => activityMentionsNoInvoiceOrNoJobSummary(act));
+    if (hasLeoivardActivity && fallsUnderNoInvoiceOrNoJobSummary) {
+      continue;
+    }
+
+    const actInfo = pickTopActivity(allOpenActIds);
 
     const amountTotal = Number(so.amount_total || 0);
     const amountResidual = lacksInvoice
@@ -1062,11 +1120,22 @@ export function summarizeSalesOrdersBillingBacklog(input: {
     const invDate = String(inv.invoice_date || '').slice(0, 10) || input.reportEnd;
     if (invDate > input.reportEnd) continue;
 
+    const invOpenActIds = Array.isArray(inv.activity_ids) ? inv.activity_ids : [];
+    const invOpenActivities = invOpenActIds
+      .map((id) => activityMap.get(id))
+      .filter((a): a is NonNullable<typeof a> => Boolean(a));
+    if (
+      invOpenActivities.some((act) => isActivityAssignedToLeoivard(act, leoivardUserIdSet)) &&
+      invOpenActivities.some((act) => activityMentionsNoInvoiceOrNoJobSummary(act))
+    ) {
+      continue;
+    }
+
     const personSummary = ensureSummary(uid, uName);
     const ageDays = diffDaysBetweenDates(invDate, input.reportEnd);
     const isOldOrder = ageDays >= oldThreshold;
     const isPartial = payState === 'partial';
-    const actInfo = pickTopActivity(Array.isArray(inv.activity_ids) ? inv.activity_ids : []);
+    const actInfo = pickTopActivity(invOpenActIds);
     const amountTotal = Number(inv.amount_total || 0);
     const amountResidual = Number(inv.amount_residual ?? amountTotal);
 
@@ -1178,6 +1247,9 @@ async function fetchSalesTeamBillingBacklog(
     const salesUsers = activeUsers
       .filter((u) => isSharonOrCandyName(u.name) || isSharonOrCandyName(u.login))
       .map((u) => ({ id: u.id, name: u.name }));
+    const leoivardUserIds = activeUsers
+      .filter((u) => isLeoivardOmondiName(u.name) || isLeoivardOmondiName(u.login))
+      .map((u) => u.id);
 
     if (!salesUsers.length) {
       return summarizeSalesOrdersBillingBacklog({
@@ -1300,14 +1372,16 @@ async function fetchSalesTeamBillingBacklog(
     const activities: Array<{
       id: number;
       summary?: string | false;
+      note?: string | false;
       activity_type_id?: [number, string] | false;
       date_deadline?: string | false;
       state?: string | false;
+      user_id?: [number, string] | false;
     }> = [];
     for (let i = 0; i < allActivityIds.length; i += 200) {
       const batch = await client.searchReadRecords<(typeof activities)[number]>('mail.activity', {
         domain: [['id', 'in', allActivityIds.slice(i, i + 200)]],
-        fields: ['id', 'summary', 'activity_type_id', 'date_deadline', 'state'],
+        fields: ['id', 'summary', 'note', 'activity_type_id', 'date_deadline', 'state', 'user_id'],
         limit: 250,
       }).catch(() => []);
       activities.push(...batch);
@@ -1318,6 +1392,7 @@ async function fetchSalesTeamBillingBacklog(
       reportStart,
       reportEnd,
       salesUsers,
+      leoivardUserIds,
       saleOrders,
       invoices,
       activities,

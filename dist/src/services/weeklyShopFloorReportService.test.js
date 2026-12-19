@@ -489,6 +489,46 @@ const weeklyShopFloorReportService_1 = require("./weeklyShopFloorReportService")
         const summaryBullet = (0, weeklyShopFloorReportService_1.buildWeeklySalesBillingBacklogPoint)(backlog);
         strict_1.default.match(summaryBullet, /5 order\(s\) need billing\/payment follow-up \(2 no invoice, 1 unpaid \[1 old >=14d\], 2 partially paid \[1 old >=14d\]; 2 with undone Odoo activity\)/);
     });
+    await t.test('summarizeSalesOrdersBillingBacklog excludes Sharon & Candy no-invoice / no-job-summary SOs that have an activity assigned to Leoivard Omondi', () => {
+        const backlog = (0, weeklyShopFloorReportService_1.summarizeSalesOrdersBillingBacklog)({
+            baselineDate: '2026-07-25',
+            reportStart: '2026-12-13',
+            reportEnd: '2026-12-19',
+            salesUsers: [
+                { id: 2, name: 'Sharon Araka' },
+                { id: 13, name: 'Candy Venesa' },
+            ],
+            leoivardUserIds: [99],
+            saleOrders: [
+                // 1. Candy: No Invoice + activity created for Leoivard Omondi -> MUST BE EXCLUDED
+                { id: 101, name: 'S04201', partner_id: [1, 'Client One'], user_id: [13, 'Candy Venesa'], date_order: '2026-12-14 08:00:00', amount_total: 25000, invoice_status: 'to invoice', invoice_ids: [], activity_ids: [701, 702] },
+                // 2. Sharon: Unpaid invoice + No Job Summary activity + activity for Leoivard Omondi -> MUST BE EXCLUDED
+                { id: 102, name: 'S04202', partner_id: [2, 'Client Two'], user_id: [2, 'Sharon Araka'], date_order: '2026-12-14 09:00:00', amount_total: 30000, invoice_status: 'invoiced', invoice_ids: [951], activity_ids: [703, 704] },
+                // 3. Sharon: Unpaid invoice + unrelated Leoivard activity (NOT no invoice, NOT no job summary) -> MUST REMAIN
+                { id: 103, name: 'S04203', partner_id: [3, 'Client Three'], user_id: [2, 'Sharon Araka'], date_order: '2026-12-15 10:00:00', amount_total: 18000, invoice_status: 'invoiced', invoice_ids: [952], activity_ids: [705] },
+                // 4. Candy: No Invoice + activity only for Candy (NOT Leoivard) -> MUST REMAIN
+                { id: 104, name: 'S04204', partner_id: [4, 'Client Four'], user_id: [13, 'Candy Venesa'], date_order: '2026-12-16 11:00:00', amount_total: 12000, invoice_status: 'to invoice', invoice_ids: [], activity_ids: [706] },
+            ],
+            invoices: [
+                { id: 951, name: 'INV/2026/02001', invoice_origin: 'S04202', invoice_user_id: [2, 'Sharon Araka'], invoice_date: '2026-12-14', state: 'posted', move_type: 'out_invoice', payment_state: 'not_paid', amount_residual: 30000, amount_total: 30000, activity_ids: [] },
+                { id: 952, name: 'INV/2026/02002', invoice_origin: 'S04203', invoice_user_id: [2, 'Sharon Araka'], invoice_date: '2026-12-15', state: 'posted', move_type: 'out_invoice', payment_state: 'not_paid', amount_residual: 18000, amount_total: 18000, activity_ids: [] },
+            ],
+            activities: [
+                { id: 701, summary: 'CREATE CUSTOMER INVOICE', activity_type_id: [4, 'To-Do'], date_deadline: '2026-12-15', state: 'overdue', user_id: [13, 'Candy Venesa'] },
+                { id: 702, summary: 'Please review and cancel order', activity_type_id: [4, 'To-Do'], date_deadline: '2026-12-18', state: 'today', user_id: [99, 'Leoivard Omondi'] },
+                { id: 703, summary: 'CHARLES IS WAITING FOR JOB SUMMARY', activity_type_id: [4, 'To-Do'], date_deadline: '2026-12-16', state: 'overdue', user_id: [2, 'Sharon Araka'] },
+                { id: 704, summary: 'No job summary — check with client', activity_type_id: [4, 'To-Do'], date_deadline: '2026-12-18', state: 'today', user_id: [99, 'Leoivard Omondi'] },
+                { id: 705, summary: 'Verify delivery schedule', activity_type_id: [4, 'To-Do'], date_deadline: '2026-12-18', state: 'today', user_id: [99, 'Leoivard Omondi'] },
+                { id: 706, summary: 'CREATE CUSTOMER INVOICE', activity_type_id: [4, 'To-Do'], date_deadline: '2026-12-18', state: 'overdue', user_id: [13, 'Candy Venesa'] },
+            ],
+        });
+        const soNames = backlog.items.map((item) => item.soName);
+        strict_1.default.deepEqual(soNames.sort(), ['S04203', 'S04204']);
+        strict_1.default.equal(backlog.totals.totalBacklogCount, 2);
+        strict_1.default.equal(backlog.totals.lacksInvoiceCount, 1);
+        strict_1.default.equal(backlog.totals.unpaidCount, 1);
+        strict_1.default.equal(backlog.totals.totalOutstandingAmount, 18000 + 12000);
+    });
     await t.test('overtime summary counts distinct overtimes covered by the production team instead of inflated hours/reminders', () => {
         const sampleAttendance = [
             {
