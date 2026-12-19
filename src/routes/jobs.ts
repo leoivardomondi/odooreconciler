@@ -37,6 +37,7 @@ import { closeOpenJobSummaryReminderActivities } from '../services/jobSummaryRem
 import { processSingleSaleOrderJobSummaryNow } from '../services/jobSummaryFastWatcherService';
 import { logEvent } from '../services/logService';
 import { sendDailyMpesaReviewNotification } from '../services/mpesaReviewNotificationService';
+import { runEmailAutomations } from '../services/emailAutomationService';
 import { wakeInvoiceExtractionJobWorker } from '../services/invoiceExtractionJobService';
 import { wakeMpesaExtractionJobWorker } from '../services/mpesaExtractionJobService';
 import { sendHourlyShopFloorTaskReminders } from '../services/shopFloorTaskReminderService';
@@ -396,11 +397,24 @@ router.get('/jobs/send-shop-floor-task-reminders', async (req, res) => {
   if (!(await isAuthorizedCronRequest(getWebhookToken(req)))) {
     return res.status(403).json({ ok: false, message: 'Invalid scheduler token.' });
   }
+  void runWithOdooPriority('background', () => runEmailAutomations()).catch(() => undefined);
   try {
     const result = await sendHourlyShopFloorTaskReminders();
     return res.json({ ok: true, ...result });
   } catch (error) {
     return res.status(500).json({ ok: false, message: error instanceof Error ? error.message : 'Could not send reminders.' });
+  }
+});
+
+router.get('/jobs/run-email-automations', async (req, res) => {
+  if (!(await isAuthorizedCronRequest(getWebhookToken(req)))) {
+    return res.status(403).json({ ok: false, message: 'Invalid scheduler token.' });
+  }
+  try {
+    await runWithOdooPriority('background', () => runEmailAutomations());
+    return res.json({ ok: true, message: 'Email automations check completed.' });
+  } catch (error) {
+    return res.status(500).json({ ok: false, message: error instanceof Error ? error.message : 'Could not run email automations.' });
   }
 });
 
@@ -906,6 +920,10 @@ router.get('/jobs/run-scheduler', async (req, res) => {
     return res.status(403).json({ ok: false, error: 'Invalid scheduler token.' });
   }
 
+  // Piggyback due email automations (including Wednesday Shop Floor Report catch-up) on external cron pings
+  // so LiteSpeed/Passenger idle sleep never prevents scheduled emails from firing.
+  void runWithOdooPriority('background', () => runEmailAutomations()).catch(() => undefined);
+
   let mpesaNotification: Awaited<ReturnType<typeof sendDailyMpesaReviewNotification>> | null = null;
 
   try {
@@ -962,6 +980,9 @@ router.get('/jobs/run-po-bill-scheduler', async (req, res) => {
     return res.status(403).json({ ok: false, error: 'Invalid scheduler token.' });
   }
 
+  // Piggyback due email automations (including Wednesday Shop Floor Report catch-up) on external cron pings.
+  void runWithOdooPriority('background', () => runEmailAutomations()).catch(() => undefined);
+
   let mpesaNotification: Awaited<ReturnType<typeof sendDailyMpesaReviewNotification>> | null = null;
 
   try {
@@ -1017,6 +1038,10 @@ router.get('/jobs/send-mpesa-review-notification', async (req, res) => {
   if (!(await isAuthorizedCronRequest(token))) {
     return res.status(403).json({ ok: false, error: 'Invalid scheduler token.' });
   }
+
+  // Piggyback due email automations (including Wednesday Shop Floor Report catch-up) on external cron pings
+  // so LiteSpeed/Passenger idle sleep never prevents scheduled emails from firing.
+  void runWithOdooPriority('background', () => runEmailAutomations()).catch(() => undefined);
 
   try {
     const mpesaNotification = await sendDailyMpesaReviewNotification();

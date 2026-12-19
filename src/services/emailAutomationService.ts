@@ -1,4 +1,4 @@
-import { getSettings, getShopFloorSharedCache, saveSettings, saveShopFloorSharedCache } from '../models/repositories';
+import { deleteShopFloorSharedCache, getSettings, getShopFloorSharedCache, saveSettings, saveShopFloorSharedCache } from '../models/repositories';
 import { queryOne } from '../models/db';
 import { EmailAutomation } from '../models/types';
 import { logEvent } from './logService';
@@ -32,9 +32,10 @@ export function nairobiNow(date = new Date()) {
     hour12: false,
   }).formatToParts(date);
   const get = (type: string) => parts.find((part) => part.type === type)?.value || '';
+  const rawHour = Number(get('hour'));
   return {
     dateKey: `${get('year')}-${get('month')}-${get('day')}`,
-    hour: Number(get('hour')),
+    hour: rawHour === 24 ? 0 : rawHour,
     minute: Number(get('minute')),
     dayOfWeek: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday')),
   };
@@ -57,10 +58,12 @@ export function isDue(item: EmailAutomation, now = new Date()) {
     return false;
   }
 
-  // DEDUPLICATION RULE FOR WEEKLY REPORT:
-  // Strictly prevent sending more than once on Wednesday at 7:00 AM.
+  // DEDUPLICATION & CATCH-UP RULE FOR WEEKLY REPORT:
+  // Target 7:00 AM EAT on Wednesday, and allow automatic catch-up any time later on
+  // Wednesday (>= 7:00 AM EAT) if the server was asleep/restarting at 7:00 AM or a prior
+  // attempt failed. Persistent DB claim + log + lastSentAt guarantee strictly one send per Wednesday.
   if (item.systemKey === 'weekly-shop-floor-report') {
-    if (local.dayOfWeek !== 3 || local.hour !== 7) return false;
+    if (local.dayOfWeek !== 3 || local.hour < 7) return false;
     const lastKey = item.lastSentAt ? nairobiNow(new Date(item.lastSentAt)).dateKey : '';
     if (lastKey === local.dateKey || lastSentWeeklyReportDateKey === local.dateKey) {
       return false;
@@ -97,7 +100,7 @@ async function dispatch(item: EmailAutomation) {
     case 'shop-floor-reminders':
       return sendHourlyShopFloorTaskReminders(to);
     case 'weekly-shop-floor-report':
-      return sendWeeklyShopFloorReport(to, !to.length);
+      return runWithOdooPriority('high', () => sendWeeklyShopFloorReport(to, !to.length));
     case 'mpesa-review':
       return sendDailyMpesaReviewNotification(to[0] || '');
     case 'mo-overtime':
@@ -133,6 +136,7 @@ export async function runEmailAutomations(now = new Date()) {
         continue;
       }
       if (!isDue(item, now)) continue;
+      let weeklyClaimKey: string | null = null;
       try {
         if (item.systemKey === 'weekly-shop-floor-report') {
           // Cross-process / restart-safe deduplication: check persistent DB claim AND audit logs
@@ -146,11 +150,16 @@ export async function runEmailAutomations(now = new Date()) {
             lastSentWeeklyReportDateKey = local.dateKey;
             continue;
           }
+          weeklyClaimKey = claimKey;
           lastSentWeeklyReportDateKey = local.dateKey;
           await saveShopFloorSharedCache(claimKey, { claimedAt: new Date().toISOString() }).catch(() => undefined);
         }
         const result = await dispatch(item);
         if (result && typeof result === 'object' && 'skipped' in result && result.skipped) {
+          if (weeklyClaimKey) {
+            lastSentWeeklyReportDateKey = '';
+            await deleteShopFloorSharedCache(weeklyClaimKey).catch(() => undefined);
+          }
           continue;
         }
         if (item.systemKey === 'weekly-shop-floor-report') {
@@ -180,6 +189,12 @@ export async function runEmailAutomations(now = new Date()) {
         });
         await logEvent('info', 'Email automation completed', { id: item.id, name: item.name, frequency: item.frequency });
       } catch (error) {
+        // If Wednesday report dispatch failed (e.g. transient Odoo or SMTP error), release the claim
+        // so the next 5-minute tick or cron trigger retries cleanly instead of locking out the whole day.
+        if (weeklyClaimKey) {
+          lastSentWeeklyReportDateKey = '';
+          await deleteShopFloorSharedCache(weeklyClaimKey).catch(() => undefined);
+        }
         await logEvent('error', 'Email automation failed', {
           id: item.id,
           name: item.name,
