@@ -36,6 +36,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.processBoardIntakePurchaseOrderFulfillmentLegacy = void 0;
 exports.getBoardIntakeEntryPriority = getBoardIntakeEntryPriority;
 exports.escapeHtml = escapeHtml;
+exports.computeCumulativeBoardIntakeStatus = computeCumulativeBoardIntakeStatus;
+exports.getPriorActiveBoardIntakeQuantity = getPriorActiveBoardIntakeQuantity;
 exports.buildBoardIntakeChatterHtml = buildBoardIntakeChatterHtml;
 exports.resolveBoardIntakeStakeholders = resolveBoardIntakeStakeholders;
 exports.processBoardIntakePurchaseOrderFulfillment = processBoardIntakePurchaseOrderFulfillment;
@@ -112,6 +114,53 @@ function escapeHtml(value) {
         .replaceAll('"', '&quot;')
         .replaceAll("'", '&#039;');
 }
+/**
+ * Computes cumulative received boards and remaining balance by combining
+ * prior partial board intake logs (from board_intake_queue) and Odoo reserved qty
+ * with the current intake log quantity.
+ */
+function computeCumulativeBoardIntakeStatus(input) {
+    const needed = Math.max(0, Number(input.qtyNeeded || 0));
+    const loggedNow = Math.max(0, Number(input.qtyLoggedNow || 0));
+    const priorSupplied = Math.max(0, Number(input.priorLoggedQty || 0), Number(input.odooQtyReserved || 0));
+    const totalSupplied = Math.round((priorSupplied + loggedNow) * 100) / 100;
+    const balanceRemaining = needed > 0 ? Math.max(0, Math.round((needed - totalSupplied) * 100) / 100) : 0;
+    const allReceived = needed > 0 && balanceRemaining <= 0;
+    return {
+        priorSupplied: Math.round(priorSupplied * 100) / 100,
+        totalSupplied,
+        balanceRemaining,
+        allReceived,
+        isCompletionOfPartial: allReceived && priorSupplied > 0,
+    };
+}
+/**
+ * Sum all prior active (non-reverted) board intake logs for the same client & board product
+ * within the lookback window, excluding the current log entry.
+ */
+async function getPriorActiveBoardIntakeQuantity(input) {
+    const partnerId = Number(input.partnerId || 0);
+    const productId = Number(input.productId || 0);
+    if (!partnerId || !productId)
+        return 0;
+    const days = Math.max(1, Number(input.lookbackDays || 30));
+    const cutoffExpr = (0, db_1.getDatabaseDialect)() === 'mysql'
+        ? `DATE_SUB(CURRENT_TIMESTAMP, INTERVAL ${days} DAY)`
+        : `datetime(CURRENT_TIMESTAMP, '-${days} days')`;
+    try {
+        const rows = await (0, db_1.queryAll)(`SELECT quantity FROM board_intake_queue
+       WHERE partner_id = ?
+         AND product_id = ?
+         AND id != ?
+         AND reverted_at IS NULL
+         AND status != 'reverted'
+         AND created_at >= ${cutoffExpr}`, [partnerId, productId, input.excludeEntryId]);
+        return rows.reduce((sum, r) => sum + Math.max(0, Number(r.quantity || 0)), 0);
+    }
+    catch {
+        return 0;
+    }
+}
 function buildBoardIntakeChatterHtml(options) {
     const safeCustomerName = escapeHtml(options.customerName);
     const safeProductName = escapeHtml(options.productName);
@@ -121,31 +170,43 @@ function buildBoardIntakeChatterHtml(options) {
     const safeActor = escapeHtml(options.actorName || 'Operator');
     const qtyNum = Number(options.quantity || 0);
     const neededNum = options.qtyNeeded != null && Number.isFinite(Number(options.qtyNeeded)) ? Number(options.qtyNeeded) : null;
+    const priorNum = options.previouslyLogged != null && Number.isFinite(Number(options.previouslyLogged))
+        ? Math.max(0, Number(options.previouslyLogged))
+        : 0;
+    const totalReceivedNum = options.totalReceived != null && Number.isFinite(Number(options.totalReceived))
+        ? Math.max(0, Number(options.totalReceived))
+        : priorNum + qtyNum;
     const balanceNum = options.balanceRemaining != null && Number.isFinite(Number(options.balanceRemaining))
         ? Math.max(0, Number(options.balanceRemaining))
-        : (neededNum != null ? Math.max(0, neededNum - qtyNum) : null);
+        : (neededNum != null ? Math.max(0, neededNum - totalReceivedNum) : null);
     const lines = [];
     // 1. Start with tagging the responsible sales person or both Candy & Sharon always
     if (options.mentionHtml && options.mentionHtml.trim().length > 0) {
         lines.push(options.mentionHtml.trim());
     }
     // 2. Tree log emoji (🪵) is strictly removed
-    lines.push(`<strong>Board log completed (Operator Mobile App)</strong>`, `• <strong>Client:</strong> ${safeCustomerName}`, `• <strong>Board:</strong> ${safeProductName}`, `• <strong>Quantity:</strong> ${qtyNum} sheet${qtyNum === 1 ? '' : 's'}`);
+    lines.push(`<strong>Board log completed (Operator Mobile App)</strong>`, `• <strong>Client:</strong> ${safeCustomerName}`, `• <strong>Board:</strong> ${safeProductName}`, `• <strong>Quantity Logged Now:</strong> ${qtyNum} sheet${qtyNum === 1 ? '' : 's'}`);
+    if (priorNum > 0) {
+        lines.push(`• <strong>Previously Logged:</strong> ${priorNum} sheet${priorNum === 1 ? '' : 's'}`);
+    }
     if (neededNum != null && neededNum > 0) {
         lines.push(`• <strong>Total Required:</strong> ${neededNum} sheet${neededNum === 1 ? '' : 's'}`);
+        if (priorNum > 0) {
+            lines.push(`• <strong>Total Received So Far:</strong> ${totalReceivedNum} / ${neededNum} sheet${neededNum === 1 ? '' : 's'}`);
+        }
         if (balanceNum != null && balanceNum > 0 && options.noBackorder) {
             lines.push(`• <strong>Balance Remaining:</strong> <span style="color:#15803d;font-weight:bold;">0 sheets (Closed — No backorder expected)</span>`, `<p style="margin-top:8px;padding:8px 12px;background:#f0fdf4;border-left:4px solid #22c55e;color:#166534;border-radius:4px;">` +
-                `✅ <strong>COMPLETE INTAKE (NO BACKORDER):</strong> ${qtyNum} of ${neededNum} originally listed sheet${neededNum === 1 ? '' : 's'} logged. Operator confirmed no more boards are expected — requirement closed with no backorder.` +
+                `✅ <strong>COMPLETE INTAKE (NO BACKORDER):</strong> ${totalReceivedNum} of ${neededNum} originally listed sheet${neededNum === 1 ? '' : 's'} logged. Operator confirmed no more boards are expected — requirement closed with no backorder.` +
                 `</p>`);
         }
         else if (balanceNum != null && balanceNum > 0) {
             lines.push(`• <strong>Balance Remaining:</strong> <span style="color:#b91c1c;font-weight:bold;">${balanceNum} sheet${balanceNum === 1 ? '' : 's'} needed</span>`, `<p style="margin-top:8px;padding:8px 12px;background:#fef2f2;border-left:4px solid #ef4444;color:#991b1b;border-radius:4px;">` +
-                `⚠️ <strong>PARTIAL INTAKE:</strong> ${qtyNum} sheet${qtyNum === 1 ? '' : 's'} logged, balance <strong>${balanceNum} sheet${balanceNum === 1 ? '' : 's'}</strong> still required for ${options.moName ? escapeHtml(options.moName) : 'this MO'}. Stock requirement of ${balanceNum} board${balanceNum === 1 ? '' : 's'} remains active before cutting/completion can start.` +
+                `⚠️ <strong>PARTIAL INTAKE:</strong> ${qtyNum} sheet${qtyNum === 1 ? '' : 's'} logged${priorNum > 0 ? ` (${totalReceivedNum} of ${neededNum} received so far)` : ''}, balance <strong>${balanceNum} sheet${balanceNum === 1 ? '' : 's'}</strong> still required for ${options.moName ? escapeHtml(options.moName) : 'this MO'}. Stock requirement of ${balanceNum} board${balanceNum === 1 ? '' : 's'} remains active before cutting/completion can start.` +
                 `</p>`);
         }
         else {
-            lines.push(`• <strong>Balance Remaining:</strong> <span style="color:#15803d;font-weight:bold;">0 sheets (Fully supplied)</span>`, `<p style="margin-top:8px;padding:8px 12px;background:#f0fdf4;border-left:4px solid #22c55e;color:#166534;border-radius:4px;">` +
-                `✅ <strong>COMPLETE INTAKE:</strong> All ${neededNum} sheets received and allocated in stock.` +
+            lines.push(`• <strong>Balance Remaining:</strong> <span style="color:#15803d;font-weight:bold;">0 sheets (All Received)</span>`, `<p style="margin-top:8px;padding:8px 12px;background:#f0fdf4;border-left:4px solid #22c55e;color:#166534;border-radius:4px;">` +
+                `✅ <strong>ALL RECEIVED (COMPLETE INTAKE):</strong> ${priorNum > 0 ? `${priorNum} previously logged + ${qtyNum} logged now = ${totalReceivedNum} of ${neededNum} sheets received` : `All ${neededNum} sheets received`} and allocated in stock.` +
                 `</p>`);
         }
     }
@@ -960,21 +1021,45 @@ async function syncBoardIntakeEntry(id) {
             const displayActorName = activeEntry.matched_by
                 ? `${activeEntry.actor_name || activeEntry.actor_email || 'Operator'} (Matched to ${activeEntry.customer_name} by ${activeEntry.matched_by})`
                 : (activeEntry.actor_name || activeEntry.actor_email || 'Operator');
+            // Check existing prior partial board logs for this same client & board so cumulative totals
+            // (e.g. 5 logged earlier + 10 logged now = 15 of 15) are accurately marked as All Received.
+            const priorLoggedQty = await getPriorActiveBoardIntakeQuantity({
+                partnerId: Number(activeEntry.partner_id || 0),
+                productId: Number(activeEntry.product_id || 0),
+                excludeEntryId: activeEntry.id,
+            });
             // 1. Post to mrp.production chatter for all matching MOs
             await Promise.all(matchingMOs.map(async (mo) => {
                 const { mentionHtml, partnerIds } = await resolveBoardIntakeStakeholders(client, mo.soUserId, candySharonPromise);
                 const qtyNeeded = Number(mo.qtyNeeded || 0);
                 const qtyLogged = Number(activeEntry.quantity || 0);
-                const previousReserved = Number(mo.qtyReserved || 0);
-                const totalSupplied = previousReserved + qtyLogged;
-                const balanceRemaining = Math.max(0, qtyNeeded - totalSupplied);
+                const cumulative = computeCumulativeBoardIntakeStatus({
+                    qtyNeeded,
+                    qtyLoggedNow: qtyLogged,
+                    priorLoggedQty,
+                    odooQtyReserved: Number(mo.qtyReserved || 0),
+                });
+                if (cumulative.allReceived) {
+                    await (0, repositories_1.markPendingShopFloorProcessesLoaded)({
+                        partnerId: Number(activeEntry.partner_id || 0),
+                        productId: Number(activeEntry.product_id || 0),
+                        customerName: activeEntry.customer_name,
+                        productName: activeEntry.product_name,
+                        loadedBy: displayActorName,
+                        quantity: cumulative.totalSupplied,
+                        moId: mo.moId,
+                        moName: mo.moName,
+                    }).catch(() => undefined);
+                }
                 const chatterHtml = buildBoardIntakeChatterHtml({
                     customerName: activeEntry.customer_name,
                     productName: activeEntry.product_name,
                     quantity: activeEntry.quantity,
                     moName: mo.moName,
                     qtyNeeded: qtyNeeded > 0 ? qtyNeeded : null,
-                    balanceRemaining: qtyNeeded > 0 ? balanceRemaining : null,
+                    previouslyLogged: cumulative.priorSupplied > 0 ? cumulative.priorSupplied : null,
+                    totalReceived: cumulative.totalSupplied,
+                    balanceRemaining: qtyNeeded > 0 ? cumulative.balanceRemaining : null,
                     gate: activeEntry.gate,
                     vehicleRegistration: activeEntry.vehicle_registration,
                     arrivalTime: activeEntry.arrival_time,
@@ -997,16 +1082,21 @@ async function syncBoardIntakeEntry(id) {
                     const { mentionHtml, partnerIds } = await resolveBoardIntakeStakeholders(client, mo.soUserId, candySharonPromise);
                     const qtyNeeded = Number(mo.qtyNeeded || 0);
                     const qtyLogged = Number(activeEntry.quantity || 0);
-                    const previousReserved = Number(mo.qtyReserved || 0);
-                    const totalSupplied = previousReserved + qtyLogged;
-                    const balanceRemaining = Math.max(0, qtyNeeded - totalSupplied);
+                    const cumulative = computeCumulativeBoardIntakeStatus({
+                        qtyNeeded,
+                        qtyLoggedNow: qtyLogged,
+                        priorLoggedQty,
+                        odooQtyReserved: Number(mo.qtyReserved || 0),
+                    });
                     const chatterHtml = buildBoardIntakeChatterHtml({
                         customerName: activeEntry.customer_name,
                         productName: activeEntry.product_name,
                         quantity: activeEntry.quantity,
                         moName: mo.moName,
                         qtyNeeded: qtyNeeded > 0 ? qtyNeeded : null,
-                        balanceRemaining: qtyNeeded > 0 ? balanceRemaining : null,
+                        previouslyLogged: cumulative.priorSupplied > 0 ? cumulative.priorSupplied : null,
+                        totalReceived: cumulative.totalSupplied,
+                        balanceRemaining: qtyNeeded > 0 ? cumulative.balanceRemaining : null,
                         gate: activeEntry.gate,
                         vehicleRegistration: activeEntry.vehicle_registration,
                         arrivalTime: activeEntry.arrival_time,
@@ -1249,20 +1339,42 @@ async function completeBoardIntakeClientMatchInBackground(input) {
                     day: '2-digit',
                 }).format(new Date());
                 const displayActor = `${entry.actor_name || entry.actor_email || 'Operator'} (Matched to ${customerName} by ${input.matchedBy})`;
+                const priorLoggedQty = await getPriorActiveBoardIntakeQuantity({
+                    partnerId,
+                    productId: Number(entry.product_id || 0),
+                    excludeEntryId: entry.id,
+                });
                 await Promise.all(matchingMOs.map(async (mo) => {
                     const { mentionHtml, partnerIds } = await resolveBoardIntakeStakeholders(client, mo.soUserId, candySharonPromise);
                     const qtyNeeded = Number(mo.qtyNeeded || 0);
                     const qtyLogged = Number(entry.quantity || 0);
-                    const previousReserved = Number(mo.qtyReserved || 0);
-                    const totalSupplied = previousReserved + qtyLogged;
-                    const balanceRemaining = Math.max(0, qtyNeeded - totalSupplied);
+                    const cumulative = computeCumulativeBoardIntakeStatus({
+                        qtyNeeded,
+                        qtyLoggedNow: qtyLogged,
+                        priorLoggedQty,
+                        odooQtyReserved: Number(mo.qtyReserved || 0),
+                    });
+                    if (cumulative.allReceived) {
+                        await (0, repositories_1.markPendingShopFloorProcessesLoaded)({
+                            partnerId,
+                            productId: Number(entry.product_id || 0),
+                            customerName,
+                            productName: entry.product_name,
+                            loadedBy: displayActor,
+                            quantity: cumulative.totalSupplied,
+                            moId: mo.moId,
+                            moName: mo.moName,
+                        }).catch(() => undefined);
+                    }
                     const chatterHtml = buildBoardIntakeChatterHtml({
                         customerName,
                         productName: entry.product_name,
                         quantity: entry.quantity,
                         moName: mo.moName,
                         qtyNeeded: qtyNeeded > 0 ? qtyNeeded : null,
-                        balanceRemaining: qtyNeeded > 0 ? balanceRemaining : null,
+                        previouslyLogged: cumulative.priorSupplied > 0 ? cumulative.priorSupplied : null,
+                        totalReceived: cumulative.totalSupplied,
+                        balanceRemaining: qtyNeeded > 0 ? cumulative.balanceRemaining : null,
                         gate: entry.gate,
                         vehicleRegistration: entry.vehicle_registration,
                         arrivalTime: entry.arrival_time,
@@ -1285,16 +1397,21 @@ async function completeBoardIntakeClientMatchInBackground(input) {
                         const { mentionHtml, partnerIds } = await resolveBoardIntakeStakeholders(client, mo.soUserId, candySharonPromise);
                         const qtyNeeded = Number(mo.qtyNeeded || 0);
                         const qtyLogged = Number(entry.quantity || 0);
-                        const previousReserved = Number(mo.qtyReserved || 0);
-                        const totalSupplied = previousReserved + qtyLogged;
-                        const balanceRemaining = Math.max(0, qtyNeeded - totalSupplied);
+                        const cumulative = computeCumulativeBoardIntakeStatus({
+                            qtyNeeded,
+                            qtyLoggedNow: qtyLogged,
+                            priorLoggedQty,
+                            odooQtyReserved: Number(mo.qtyReserved || 0),
+                        });
                         const chatterHtml = buildBoardIntakeChatterHtml({
                             customerName,
                             productName: entry.product_name,
                             quantity: entry.quantity,
                             moName: mo.moName,
                             qtyNeeded: qtyNeeded > 0 ? qtyNeeded : null,
-                            balanceRemaining: qtyNeeded > 0 ? balanceRemaining : null,
+                            previouslyLogged: cumulative.priorSupplied > 0 ? cumulative.priorSupplied : null,
+                            totalReceived: cumulative.totalSupplied,
+                            balanceRemaining: qtyNeeded > 0 ? cumulative.balanceRemaining : null,
                             gate: entry.gate,
                             vehicleRegistration: entry.vehicle_registration,
                             arrivalTime: entry.arrival_time,
