@@ -1080,8 +1080,7 @@ export function enforceCsrf(req: Request, res: Response, next: NextFunction) {
     req.path.startsWith('/public/shop-floor') ||
     req.path.startsWith('/public-shop-floor') ||
     req.path.startsWith('/board-balances') ||
-    req.path.startsWith('/public/board-balances') ||
-    req.path.startsWith('/public/board-logs')
+    req.path.startsWith('/public/board-balances')
   ) {
     next();
     return;
