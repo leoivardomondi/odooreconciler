@@ -574,8 +574,10 @@
                   <div class="stock-alert-item mb-2 pb-2 <%= item.isSyncing ? ' item-syncing-locked' : 'item-undone' %>
                                         <%= item.isMoClosed ? 'item-mo-closed' : '' %>"
                                           data-client="<%= client.toLowerCase() %>"
+                                            data-client-label="<%= client %>"
                                             data-partner-id="<%= item.partnerId || '' %>"
                                               data-component="<%= (item.component || '' ).toLowerCase() %>"
+                                                data-component-label="<%= item.component || '' %>"
                                                 data-product-id="<%= item.productId || '' %>"
                                                   data-qty="<%= item.qtyNeeded %>"
                                                     data-total-needed="<%= item.totalNeeded || '' %>"
@@ -3040,17 +3042,17 @@
               });
           }
 
-          // Auto-fill form from Stock Needed records (delegated to support dynamically updated balance buttons)
+          // Auto-fill form from Stock Needed records (fills Client + Board Name ONLY, never Quantity)
           document.addEventListener('click', function (e) {
             var btn = e.target.closest('.auto-fill-stock-btn');
             if (!btn) return;
             e.preventDefault();
             e.stopPropagation();
 
-            var client = btn.getAttribute('data-client') || '';
-            var partnerId = btn.getAttribute('data-partner-id') || '';
-            var component = btn.getAttribute('data-component') || '';
-            var productId = btn.getAttribute('data-product-id') || '';
+            var client = (btn.getAttribute('data-client') || '').trim();
+            var partnerId = (btn.getAttribute('data-partner-id') || '').trim();
+            var component = (btn.getAttribute('data-component') || '').trim();
+            var productId = (btn.getAttribute('data-product-id') || '').trim();
             var qty = btn.getAttribute('data-qty') || '';
             var moId = btn.getAttribute('data-mo-id') || '';
             var moName = btn.getAttribute('data-mo-name') || '';
@@ -3059,16 +3061,29 @@
             var intakeMoName = document.getElementById('intakeMoName');
             if (intakeMoId) intakeMoId.value = moId;
             if (intakeMoName) intakeMoName.value = moName;
-            if (intakeExpectedQtyInput) intakeExpectedQtyInput.value = qty ? String(qty) : '';
-            resetExpectingMoreSelection();
-            updateExpectingMorePrompt();
+            if (typeof intakeExpectedQtyInput !== 'undefined' && intakeExpectedQtyInput) {
+              intakeExpectedQtyInput.value = qty ? String(qty) : '';
+            }
+            if (typeof resetExpectingMoreSelection === 'function') resetExpectingMoreSelection();
+            if (typeof updateExpectingMorePrompt === 'function') updateExpectingMorePrompt(false);
 
-            // 1. Populate Client
+            // Reset Unknown Client mode if it was active so the form accepts the filled client
+            var pendingClientFlag = document.getElementById('pendingClientFlag');
+            if (pendingClientFlag) pendingClientFlag.value = 'false';
+            var btnUnknownClient = document.getElementById('btnUnknownClient');
+            if (btnUnknownClient) {
+              btnUnknownClient.classList.remove('btn-warning', 'text-dark');
+              btnUnknownClient.classList.add('btn-outline-warning');
+            }
+
+            // 1. Populate Client Name & Partner ID
             var partnerSearch = document.getElementById('partnerSearch');
             var partnerSelect = document.getElementById('partnerSelect');
             var partnerName = document.getElementById('partnerName');
 
             if (partnerSearch && partnerSelect) {
+              partnerSearch.disabled = false;
+              partnerSearch.readOnly = false;
               partnerSearch.value = client;
               if (partnerName) partnerName.value = client;
               partnerSelect.value = partnerId;
@@ -3076,24 +3091,44 @@
               var partnerFeedback = document.getElementById('partnerFeedback');
               if (partnerFeedback) partnerFeedback.style.display = 'none';
 
-              // If partnerId was missing in alert data, look it up from client list
-              if (!partnerId) {
+              // If partnerId was missing in alert data, look it up from client list or remote mirror
+              if (!partnerId && client) {
+                var normClient = client.toLowerCase().replace(/\s+/g, ' ').trim();
                 var partnerMatch = Array.from(document.querySelectorAll('#partnerList .combobox-item')).find(function (item) {
-                  var name = item.getAttribute('data-name') || item.textContent.trim();
-                  return name.toLowerCase() === client.toLowerCase();
+                  var name = (item.getAttribute('data-name') || item.textContent || '').toLowerCase().replace(/\s+/g, ' ').trim();
+                  return name === normClient;
                 });
                 if (partnerMatch) {
                   partnerId = partnerMatch.getAttribute('data-id') || '';
                   partnerSelect.value = partnerId;
+                } else {
+                  fetch('/shop-floor/partners/search?q=' + encodeURIComponent(client), {
+                    headers: { Accept: 'application/json' },
+                    credentials: 'same-origin',
+                  })
+                    .then(function (r) { return r.ok ? r.json() : null; })
+                    .then(function (payload) {
+                      var results = payload && Array.isArray(payload.results) ? payload.results : [];
+                      var hit = results.find(function (p) {
+                        return String(p.name || '').toLowerCase().replace(/\s+/g, ' ').trim() === normClient;
+                      }) || results[0];
+                      if (hit && hit.id) {
+                        partnerSelect.value = String(hit.id);
+                        if (partnerName) partnerName.value = hit.name || client;
+                        partnerSearch.value = hit.name || client;
+                        if (typeof fetchRequirements === 'function') fetchRequirements(String(hit.id));
+                      }
+                    })
+                    .catch(function () {});
                 }
               }
 
-              if (partnerId) {
+              if (partnerId && typeof fetchRequirements === 'function') {
                 fetchRequirements(partnerId);
               }
             }
 
-            // 2. Populate Board Type
+            // 2. Populate Board Name & Product ID
             var productSearch = document.getElementById('productSearch');
             var productSelect = document.getElementById('productSelect');
             var productName = document.getElementById('productName');
@@ -3116,17 +3151,27 @@
                   });
                 }
                 if (!productItem && component) {
+                  var normComp = component.toLowerCase().replace(/^\[[^\]]+\]\s*/, '').replace(/\s+/g, ' ').trim();
                   productItem = items.find(function (i) {
                     var nameSpan = i.querySelector('.product-name');
-                    var text = nameSpan ? nameSpan.textContent.trim() : i.textContent.trim();
-                    return text.toLowerCase() === component.toLowerCase();
+                    var text = (nameSpan ? nameSpan.textContent : i.textContent || '')
+                      .toLowerCase()
+                      .replace(/^\[[^\]]+\]\s*/, '')
+                      .replace(/\s+/g, ' ')
+                      .trim();
+                    return text === normComp || text.includes(normComp) || normComp.includes(text);
                   });
                 }
 
                 if (productItem) {
                   items.forEach(function (i) { i.classList.remove('selected'); });
                   productItem.classList.add('selected');
-                  productSelect.value = productItem.getAttribute('data-id');
+                  productSelect.value = productItem.getAttribute('data-id') || productId;
+                  var matchedLabel = productItem.getAttribute('data-name') || (productItem.querySelector('.product-name') ? productItem.querySelector('.product-name').textContent.trim() : component);
+                  if (matchedLabel) {
+                    productSearch.value = matchedLabel;
+                    if (productName) productName.value = matchedLabel;
+                  }
 
                   var available = parseFloat(productItem.getAttribute('data-qty') || '0');
                   var stockHelp = document.getElementById('qtyCurrentStock');
@@ -3139,7 +3184,7 @@
               }
             }
 
-            // 3. Leave Quantity empty for operator physical count (do NOT auto-fill quantity)
+            // 3. NEVER fill Quantity — always leave empty for physical count
             var intakeQty = document.getElementById('intakeQty');
             if (intakeQty) {
               intakeQty.value = '';
@@ -4021,13 +4066,15 @@
                         actionContainer.innerHTML =
                           '<button type="button" class="btn btn-sm text-white fw-bold rounded-pill auto-fill-stock-btn d-inline-flex align-items-center gap-1 shadow-sm flex-shrink-0 text-nowrap" ' +
                           'style="background:#16a34a;border:1px solid #15803d;font-size:0.74rem;box-shadow:0 2px 6px rgba(22,163,74,0.3);cursor:pointer;" ' +
-                          'data-client="' + (itemEl.getAttribute('data-client') || '') + '" ' +
+                          'data-client="' + (itemEl.getAttribute('data-client-label') || itemEl.getAttribute('data-client') || '') + '" ' +
                           'data-partner-id="' + pId + '" ' +
-                          'data-component="' + (itemEl.getAttribute('data-component') || '') + '" ' +
+                          'data-component="' + (itemEl.getAttribute('data-component-label') || itemEl.getAttribute('data-component') || '') + '" ' +
                           'data-product-id="' + prodId + '" ' +
                           'data-qty="' + newBalance + '" ' +
                           'data-total-needed="' + totalNeeded + '" ' +
                           'data-qty-reserved="' + newReserved + '" ' +
+                          'data-mo-id="' + (itemEl.getAttribute('data-mo-id') || '') + '" ' +
+                          'data-mo-name="' + (itemEl.getAttribute('data-mo-name') || '') + '" ' +
                           'title="Fill form">' +
                           '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" style="flex-shrink:0;"><polyline points="20 6 9 17 4 12"/></svg>' +
                           '<span>Fill Form</span>' +
