@@ -10,6 +10,7 @@ import {
   releaseBoardIntakeRevert,
   updateBoardIntakeQueueEntry,
   markPendingShopFloorProcessesLoaded,
+  unmarkPendingShopFloorProcessesLoaded,
   deleteShopFloorDashboardSnapshot,
   deleteShopFloorSharedCache,
   deleteShopFloorSharedCachePrefix,
@@ -1383,6 +1384,93 @@ export async function revertBoardIntakeEntry(id: string, revertedBy: string) {
     await releaseBoardIntakeRevert(id, message).catch(() => undefined);
     throw error;
   }
+}
+
+export async function transferBoardIntakeEntriesToClient(input: {
+  entryIds: string[];
+  targetPartnerId: number;
+  targetCustomerName: string;
+  transferredBy: string;
+}): Promise<{
+  transferredCount: number;
+  skippedCount: number;
+  transferredIds: string[];
+  fromClientNames: string[];
+  targetPartnerId: number;
+  targetCustomerName: string;
+}> {
+  const uniqueIds = [...new Set((input.entryIds || []).map((id) => String(id || '').trim()).filter(Boolean))];
+  const targetPartnerId = Number(input.targetPartnerId || 0);
+  const targetCustomerName = String(input.targetCustomerName || '').trim() || `Client #${targetPartnerId}`;
+  const transferredBy = String(input.transferredBy || '').trim() || 'Shop Floor';
+
+  if (!uniqueIds.length) {
+    throw new Error('Select at least one board log to transfer.');
+  }
+  if (!targetPartnerId || targetPartnerId <= 0) {
+    throw new Error('Please choose a valid destination client.');
+  }
+
+  const transferredIds: string[] = [];
+  const fromClientNames = new Set<string>();
+  let skippedCount = 0;
+
+  for (const id of uniqueIds) {
+    const entry = await getBoardIntakeQueueEntry(id);
+    if (!entry || entry.reverted_at || entry.status === 'reverted') {
+      skippedCount += 1;
+      continue;
+    }
+    if (Number(entry.partner_id || 0) === targetPartnerId) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const oldPartnerId = Number(entry.partner_id || 0);
+    const oldCustomerName = String(entry.customer_name || '').trim() || `Client #${oldPartnerId}`;
+    fromClientNames.add(oldCustomerName);
+
+    // Release any pending shop-floor MO reservation tied to the previous client
+    if (oldPartnerId > 0) {
+      await unmarkPendingShopFloorProcessesLoaded({
+        partnerId: oldPartnerId,
+        productId: Number(entry.product_id || 0),
+        customerName: oldCustomerName,
+        productName: entry.product_name,
+        quantity: Number(entry.quantity || 0),
+      }).catch(() => []);
+    }
+
+    // Reassign to the destination client and trigger immediate MO reservation + background Odoo sync
+    await matchBoardIntakeToClientImmediate({
+      id,
+      partnerId: targetPartnerId,
+      customerName: targetCustomerName,
+      matchedBy: `${transferredBy} (from ${oldCustomerName})`,
+    });
+
+    transferredIds.push(id);
+  }
+
+  if (transferredIds.length > 0) {
+    await logEvent('info', 'Board intake logs transferred between clients', {
+      transferredIds,
+      transferredCount: transferredIds.length,
+      fromClientNames: Array.from(fromClientNames),
+      targetPartnerId,
+      targetCustomerName,
+      transferredBy,
+    }).catch(() => undefined);
+  }
+
+  return {
+    transferredCount: transferredIds.length,
+    skippedCount,
+    transferredIds,
+    fromClientNames: Array.from(fromClientNames),
+    targetPartnerId,
+    targetCustomerName,
+  };
 }
 
 export async function matchBoardIntakeToClientImmediate(input: {

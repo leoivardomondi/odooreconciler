@@ -63,6 +63,8 @@ const siteAttendanceAccess_1 = require("../utils/siteAttendanceAccess");
 const helpers_1 = require("../utils/helpers");
 const shopFloorReporting_1 = require("../utils/shopFloorReporting");
 const operatorPinVerificationService_1 = require("../services/operatorPinVerificationService");
+const similarClientNameService_1 = require("../services/similarClientNameService");
+const repositories_3 = require("../models/repositories");
 const shopFloorDeviceAuthService_1 = require("../services/shopFloorDeviceAuthService");
 const authService_1 = require("../services/authService");
 const db_1 = require("../models/db");
@@ -2944,6 +2946,70 @@ router.get('/public/board-logs/partners/search', shopFloorDeviceAuthService_1.re
         res.status(500).json({ ok: false, results: [] });
     }
 });
+router.get('/public/board-logs/partners/similar', shopFloorDeviceAuthService_1.requireAuthorizedShopFloorDevice, async (req, res) => {
+    try {
+        const partnerId = Number(req.query.partnerId || req.query.partner_id || 0);
+        const name = String(req.query.name || '').trim();
+        if (!name) {
+            res.json({ ok: true, similar: [] });
+            return;
+        }
+        const catalog = await (0, repositories_3.getCustomerPartnerMirror)(2000);
+        const similar = (0, similarClientNameService_1.findSimilarClientPartners)({ partnerId, name }, catalog, 8);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ ok: true, selected: { partnerId, name }, similar });
+    }
+    catch (err) {
+        res.status(500).json({ ok: false, similar: [] });
+    }
+});
+router.post('/public/board-logs/transfer-client', shopFloorDeviceAuthService_1.requireAuthorizedShopFloorDevice, async (req, res) => {
+    const rawIds = Array.isArray(req.body?.entryIds)
+        ? req.body.entryIds
+        : typeof req.body?.entryIds === 'string'
+            ? req.body.entryIds.split(',')
+            : [];
+    const entryIds = rawIds.map((id) => String(id || '').trim()).filter(Boolean);
+    const targetPartnerId = Number(req.body?.targetPartnerId || req.body?.partner_id || 0);
+    const targetCustomerName = String(req.body?.targetCustomerName || req.body?.partner_name || '').trim();
+    const pin = String(req.body?.pin || '').trim();
+    if (!entryIds.length) {
+        res.status(400).json({ ok: false, error: 'Select at least one board log to transfer.' });
+        return;
+    }
+    if (!targetPartnerId || targetPartnerId <= 0) {
+        res.status(400).json({ ok: false, error: 'Please select a valid destination client.' });
+        return;
+    }
+    if (!pin) {
+        res.status(401).json({ ok: false, error: 'Your 4-digit Odoo attendance PIN is required to transfer board logs.' });
+        return;
+    }
+    const operator = await (0, operatorPinVerificationService_1.verifyEmployeeAttendancePin)(pin);
+    if (!operator) {
+        res.status(401).json({ ok: false, error: 'Invalid attendance PIN. Please enter your valid 4-digit Odoo attendance PIN.' });
+        return;
+    }
+    try {
+        const result = await (0, boardIntakeSyncService_1.transferBoardIntakeEntriesToClient)({
+            entryIds,
+            targetPartnerId,
+            targetCustomerName,
+            transferredBy: operator.name,
+        });
+        res.json({
+            ok: true,
+            ...result,
+            message: `Transferred ${result.transferredCount} board log${result.transferredCount === 1 ? '' : 's'} to ${result.targetCustomerName} by ${operator.name}.`,
+        });
+    }
+    catch (err) {
+        res.status(400).json({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to transfer board logs.',
+        });
+    }
+});
 router.get('/public/board-logs/status', shopFloorDeviceAuthService_1.requireAuthorizedShopFloorDevice, async (req, res) => {
     try {
         const rawIds = typeof req.query.ids === 'string'
@@ -4143,6 +4209,70 @@ router.get('/shop-floor/partners/search', async (req, res) => {
     catch (err) {
         console.error('[shopFloorRouter] Failed to search partner records from MySQL:', err);
         res.status(500).json({ ok: false, results: [] });
+    }
+});
+router.get('/shop-floor/partners/similar', async (req, res) => {
+    if (!req.authUser) {
+        res.status(401).json({ ok: false, similar: [] });
+        return;
+    }
+    try {
+        const partnerId = Number(req.query.partnerId || req.query.partner_id || 0);
+        const name = String(req.query.name || '').trim();
+        if (!name) {
+            res.json({ ok: true, similar: [] });
+            return;
+        }
+        const catalog = await (0, repositories_3.getCustomerPartnerMirror)(2000);
+        const similar = (0, similarClientNameService_1.findSimilarClientPartners)({ partnerId, name }, catalog, 8);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ ok: true, selected: { partnerId, name }, similar });
+    }
+    catch (err) {
+        res.status(500).json({ ok: false, similar: [] });
+    }
+});
+router.post('/shop-floor/boards/transfer-client', async (req, res) => {
+    if (!req.authUser) {
+        res.status(401).json({ ok: false, error: 'Please sign in first.' });
+        return;
+    }
+    const rawIds = Array.isArray(req.body?.entryIds)
+        ? req.body.entryIds
+        : typeof req.body?.entryIds === 'string'
+            ? req.body.entryIds.split(',')
+            : [];
+    const entryIds = rawIds.map((id) => String(id || '').trim()).filter(Boolean);
+    const targetPartnerId = Number(req.body?.targetPartnerId || req.body?.partner_id || 0);
+    const targetCustomerName = String(req.body?.targetCustomerName || req.body?.partner_name || '').trim();
+    const actor = req.viewingAsUser || req.authUser;
+    const transferredBy = String(actor?.displayName || actor?.email || 'Shop Floor').trim();
+    if (!entryIds.length) {
+        res.status(400).json({ ok: false, error: 'Select at least one board log to transfer.' });
+        return;
+    }
+    if (!targetPartnerId || targetPartnerId <= 0) {
+        res.status(400).json({ ok: false, error: 'Please select a valid destination client.' });
+        return;
+    }
+    try {
+        const result = await (0, boardIntakeSyncService_1.transferBoardIntakeEntriesToClient)({
+            entryIds,
+            targetPartnerId,
+            targetCustomerName,
+            transferredBy,
+        });
+        res.json({
+            ok: true,
+            ...result,
+            message: `Transferred ${result.transferredCount} board log${result.transferredCount === 1 ? '' : 's'} to ${result.targetCustomerName}.`,
+        });
+    }
+    catch (err) {
+        res.status(400).json({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to transfer board logs.',
+        });
     }
 });
 async function handleAdvanceMo(req, res) {

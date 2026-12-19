@@ -2037,3 +2037,375 @@ function setupNotificationSounds() {
     }
   }, 350);
 }
+
+// ─── Similar Client Name Warning Popup & Multi-Log Client Transfer Modal ─────
+(function setupSimilarClientAndTransferTools() {
+  var lastDismissedSimilarKey = '';
+
+  function removeOverlay(id) {
+    var existing = document.getElementById(id);
+    if (existing) existing.remove();
+  }
+
+  /**
+   * Checks for phonetically/fuzzy similar client names (e.g. Alphonse vs Alphonce / Alfonce)
+   * and shows a clear confirmation popup allowing the operator to keep their pick or switch.
+   */
+  window.checkAndWarnSimilarClients = async function checkAndWarnSimilarClients(opts) {
+    if (!opts || !opts.partnerName) return;
+    var partnerId = Number(opts.partnerId || 0);
+    var partnerName = String(opts.partnerName || '').trim();
+    if (!partnerName || partnerName.toLowerCase() === 'pending client matching') return;
+
+    var key = partnerId + ':' + partnerName.toLowerCase();
+    if (opts.skipIfSameAsLast && lastDismissedSimilarKey === key) return;
+
+    var endpoint = opts.endpoint || '/shop-floor/partners/similar';
+    try {
+      var url = endpoint + '?partnerId=' + encodeURIComponent(String(partnerId)) + '&name=' + encodeURIComponent(partnerName);
+      var res = await fetch(url, {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      if (!res.ok) return;
+      var payload = await res.json().catch(function () { return {}; });
+      var similar = Array.isArray(payload && payload.similar) ? payload.similar : [];
+      if (!similar.length) return;
+
+      if (typeof window.playAppSound === 'function') {
+        window.playAppSound('new_board_log');
+      }
+
+      removeOverlay('uvSimilarClientOverlay');
+      var overlay = document.createElement('div');
+      overlay.id = 'uvSimilarClientOverlay';
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:2050;background:rgba(15,23,42,0.58);display:flex;align-items:center;justify-content:center;padding:16px;';
+
+      var rowsHtml = similar.map(function (c, idx) {
+        var meta = [c.reason || 'Similar name', c.phone ? ('Tel: ' + c.phone) : ''].filter(Boolean).join(' · ');
+        return (
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc;margin-bottom:8px;">' +
+            '<div style="min-width:0;flex:1;">' +
+              '<div style="font-weight:700;color:#0f172a;font-size:0.92rem;word-break:break-word;">' + escapeHtml(c.name) + '</div>' +
+              '<div style="font-size:0.76rem;color:#64748b;">' + escapeHtml(meta) + '</div>' +
+            '</div>' +
+            '<button type="button" class="btn btn-sm btn-outline-primary rounded-pill fw-semibold uv-pick-similar-btn" data-idx="' + idx + '" style="white-space:nowrap;">Use This</button>' +
+          '</div>'
+        );
+      }).join('');
+
+      overlay.innerHTML =
+        '<div role="dialog" aria-modal="true" style="width:100%;max-width:480px;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 24px 48px rgba(15,23,42,0.25);border:2px solid #f59e0b;">' +
+          '<div style="background:linear-gradient(135deg,#b45309,#f59e0b);color:#fff;padding:16px 20px;">' +
+            '<div style="font-size:0.74rem;font-weight:800;letter-spacing:0.05em;text-transform:uppercase;opacity:0.95;">⚠️ Similar Client Names Found</div>' +
+            '<h5 style="margin:4px 0 0;font-weight:800;font-size:1.05rem;">Double-check the right client!</h5>' +
+          '</div>' +
+          '<div style="padding:16px 20px;max-height:60vh;overflow-y:auto;">' +
+            '<p style="font-size:0.88rem;color:#334155;margin:0 0 12px;">' +
+              'You selected <strong>' + escapeHtml(partnerName) + '</strong>, but there ' +
+              (similar.length === 1 ? 'is another client' : 'are ' + similar.length + ' other clients') +
+              ' with a very similar name. Confirm you picked the right one, or switch below:' +
+            '</p>' +
+            rowsHtml +
+          '</div>' +
+          '<div style="padding:12px 20px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">' +
+            '<button type="button" class="btn btn-sm btn-warning rounded-pill fw-bold px-3 uv-keep-selected-btn">✓ Keep "' + escapeHtml(partnerName) + '"</button>' +
+          '</div>' +
+        '</div>';
+
+      document.body.appendChild(overlay);
+
+      overlay.querySelector('.uv-keep-selected-btn').addEventListener('click', function () {
+        lastDismissedSimilarKey = key;
+        removeOverlay('uvSimilarClientOverlay');
+      });
+
+      overlay.querySelectorAll('.uv-pick-similar-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var idx = Number(btn.getAttribute('data-idx'));
+          var picked = similar[idx];
+          if (picked) {
+            lastDismissedSimilarKey = picked.partnerId + ':' + String(picked.name || '').toLowerCase();
+            removeOverlay('uvSimilarClientOverlay');
+            if (typeof opts.onPickAlternative === 'function') {
+              opts.onPickAlternative({ partnerId: picked.partnerId, name: picked.name });
+            }
+          }
+        });
+      });
+    } catch (_err) {
+      // Non-fatal
+    }
+  };
+
+  /**
+   * Opens the multi-log client transfer modal for transferring 1 or more board logs
+   * from a source client to a new destination client.
+   */
+  window.openBoardTransferModal = function openBoardTransferModal(opts) {
+    removeOverlay('uvBoardTransferOverlay');
+    var logs = Array.isArray(opts.logsForClient) ? opts.logsForClient : [];
+    if (!logs.length) return;
+
+    var selectedTargetId = 0;
+    var selectedTargetName = '';
+    var searchTimer = null;
+
+    var overlay = document.createElement('div');
+    overlay.id = 'uvBoardTransferOverlay';
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:2020;background:rgba(15,23,42,0.58);display:flex;align-items:center;justify-content:center;padding:14px;';
+
+    var logsHtml = logs.map(function (log) {
+      var checked = String(log.id) === String(opts.clickedId) ? 'checked' : '';
+      return (
+        '<label style="display:flex;align-items:flex-start;gap:10px;padding:9px 11px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;margin-bottom:6px;cursor:pointer;">' +
+          '<input type="checkbox" class="form-check-input mt-1 uv-transfer-log-cb" value="' + escapeHtml(log.id) + '" ' + checked + ' />' +
+          '<div style="min-width:0;flex:1;">' +
+            '<div style="font-weight:700;font-size:0.86rem;color:#0f172a;">' + escapeHtml(log.productName) + ' <span style="color:#059669;">(×' + escapeHtml(log.qty) + ')</span></div>' +
+            '<div style="font-size:0.74rem;color:#64748b;">' + escapeHtml(log.date || 'Today') + '</div>' +
+          '</div>' +
+        '</label>'
+      );
+    }).join('');
+
+    var pinSectionHtml = opts.requirePin
+      ? '<div style="margin-top:12px;">' +
+          '<label style="display:block;font-size:0.82rem;font-weight:700;color:#334155;margin-bottom:4px;">Your 4-Digit Attendance PIN <span style="color:#dc2626;">*</span></label>' +
+          '<input type="password" inputmode="numeric" maxlength="8" id="uvTransferPinInput" class="form-control" placeholder="Enter your 4-digit Odoo PIN" autocomplete="off" />' +
+        '</div>'
+      : '';
+
+    overlay.innerHTML =
+      '<div role="dialog" aria-modal="true" style="width:100%;max-width:520px;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 24px 48px rgba(15,23,42,0.28);">' +
+        '<div style="background:#1e293b;color:#fff;padding:15px 20px;display:flex;align-items:center;justify-content:space-between;gap:10px;">' +
+          '<div>' +
+            '<div style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;opacity:0.8;">⇄ Transfer Board Logs</div>' +
+            '<h5 style="margin:2px 0 0;font-weight:800;font-size:1rem;">From: ' + escapeHtml(opts.sourceClientName) + '</h5>' +
+          '</div>' +
+          '<button type="button" class="btn-close btn-close-white uv-transfer-close" aria-label="Close"></button>' +
+        '</div>' +
+        '<div style="padding:16px 20px;max-height:72vh;overflow-y:auto;">' +
+          '<div id="uvTransferError" class="alert alert-danger py-2 px-3 small d-none mb-3"></div>' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">' +
+            '<span style="font-size:0.82rem;font-weight:700;color:#334155;">Select board log(s) to transfer (' + logs.length + ' available):</span>' +
+            '<button type="button" class="btn btn-link btn-sm p-0 fw-semibold text-decoration-none" id="uvTransferToggleAll">Select All</button>' +
+          '</div>' +
+          '<div style="max-height:190px;overflow-y:auto;padding:6px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;margin-bottom:14px;">' +
+            logsHtml +
+          '</div>' +
+          '<div style="position:relative;">' +
+            '<label style="display:block;font-size:0.82rem;font-weight:700;color:#334155;margin-bottom:4px;">Transfer To New Client <span style="color:#dc2626;">*</span></label>' +
+            '<input type="text" id="uvTransferPartnerInput" class="form-control" placeholder="Search destination client..." autocomplete="off" />' +
+            '<div id="uvTransferPartnerDropdown" class="list-group shadow border d-none" style="position:absolute;left:0;right:0;top:100%;z-index:2030;max-height:200px;overflow-y:auto;background:#fff;border-radius:10px;margin-top:4px;"></div>' +
+          '</div>' +
+          pinSectionHtml +
+        '</div>' +
+        '<div style="padding:12px 20px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:8px;">' +
+          '<button type="button" class="btn btn-sm btn-outline-secondary rounded-pill px-3 uv-transfer-close">Cancel</button>' +
+          '<button type="button" class="btn btn-sm btn-primary rounded-pill fw-bold px-3" id="uvTransferSubmitBtn">⇄ Transfer Selected</button>' +
+        '</div>' +
+      '</div>';
+
+    document.body.appendChild(overlay);
+
+    var errorEl = overlay.querySelector('#uvTransferError');
+    var partnerInput = overlay.querySelector('#uvTransferPartnerInput');
+    var dropdown = overlay.querySelector('#uvTransferPartnerDropdown');
+    var submitBtn = overlay.querySelector('#uvTransferSubmitBtn');
+    var toggleAllBtn = overlay.querySelector('#uvTransferToggleAll');
+
+    function showError(msg) {
+      errorEl.textContent = msg;
+      errorEl.classList.remove('d-none');
+    }
+
+    function clearError() {
+      errorEl.classList.add('d-none');
+    }
+
+    function pickTargetPartner(id, name, skipSimilarCheck) {
+      selectedTargetId = Number(id || 0);
+      selectedTargetName = String(name || '').trim();
+      partnerInput.value = selectedTargetName;
+      dropdown.classList.add('d-none');
+      clearError();
+      if (!skipSimilarCheck && selectedTargetId > 0 && selectedTargetName) {
+        window.checkAndWarnSimilarClients({
+          partnerId: selectedTargetId,
+          partnerName: selectedTargetName,
+          endpoint: opts.similarEndpoint,
+          onPickAlternative: function (alt) {
+            pickTargetPartner(alt.partnerId, alt.name, true);
+          },
+        });
+      }
+    }
+
+    overlay.querySelectorAll('.uv-transfer-close').forEach(function (btn) {
+      btn.addEventListener('click', function () { removeOverlay('uvBoardTransferOverlay'); });
+    });
+
+    toggleAllBtn.addEventListener('click', function () {
+      var cbs = Array.from(overlay.querySelectorAll('.uv-transfer-log-cb'));
+      var allChecked = cbs.every(function (cb) { return cb.checked; });
+      cbs.forEach(function (cb) { cb.checked = !allChecked; });
+      toggleAllBtn.textContent = allChecked ? 'Select All' : 'Deselect All';
+    });
+
+    async function searchPartners(q) {
+      try {
+        var res = await fetch(opts.searchEndpoint + '?q=' + encodeURIComponent(q || ''), {
+          headers: { Accept: 'application/json' },
+          cache: 'no-store',
+          credentials: 'same-origin',
+        });
+        if (!res.ok) return;
+        var data = await res.json().catch(function () { return {}; });
+        var results = Array.isArray(data.results) ? data.results : [];
+        dropdown.innerHTML = '';
+        if (!results.length) {
+          dropdown.innerHTML = '<div class="p-2 text-muted small text-center">No clients found</div>';
+        } else {
+          results.slice(0, 30).forEach(function (p) {
+            var pid = Number(p.id || p.partnerId || 0);
+            if (!pid || pid === Number(opts.sourcePartnerId)) return;
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'list-group-item list-group-item-action text-start py-2 px-3';
+            btn.style.border = 'none';
+            btn.innerHTML = '<div class="fw-semibold text-dark" style="font-size:0.86rem;">' + escapeHtml(p.name || '') + '</div>';
+            btn.addEventListener('click', function () {
+              pickTargetPartner(pid, p.name || '', false);
+            });
+            dropdown.appendChild(btn);
+          });
+        }
+        dropdown.classList.remove('d-none');
+      } catch (_err) {
+        // ignore
+      }
+    }
+
+    partnerInput.addEventListener('focus', function () {
+      searchPartners(partnerInput.value.trim());
+    });
+    partnerInput.addEventListener('input', function () {
+      selectedTargetId = 0;
+      selectedTargetName = '';
+      if (searchTimer) window.clearTimeout(searchTimer);
+      searchTimer = window.setTimeout(function () {
+        searchPartners(partnerInput.value.trim());
+      }, 220);
+    });
+
+    submitBtn.addEventListener('click', async function () {
+      clearError();
+      var chosenIds = Array.from(overlay.querySelectorAll('.uv-transfer-log-cb:checked')).map(function (cb) { return cb.value; });
+      if (!chosenIds.length) {
+        showError('Please select at least one board log to transfer.');
+        return;
+      }
+      if (!selectedTargetId || !selectedTargetName) {
+        showError('Please choose a destination client from the search list.');
+        return;
+      }
+      var pinVal = '';
+      if (opts.requirePin) {
+        var pinEl = overlay.querySelector('#uvTransferPinInput');
+        pinVal = String(pinEl ? pinEl.value : '').trim();
+        if (!pinVal) {
+          showError('Please enter your 4-digit Odoo attendance PIN.');
+          return;
+        }
+      }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Transferring...';
+      try {
+        var headers = {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        };
+        if (opts.csrfToken) headers['X-CSRF-Token'] = opts.csrfToken;
+        var res = await fetch(opts.transferEndpoint, {
+          method: 'POST',
+          headers: headers,
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            entryIds: chosenIds,
+            targetPartnerId: selectedTargetId,
+            targetCustomerName: selectedTargetName,
+            pin: pinVal || undefined,
+            _csrf: opts.csrfToken || undefined,
+          }),
+        });
+        var data = await res.json().catch(function () { return {}; });
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || 'Could not transfer board logs.');
+        }
+
+        removeOverlay('uvBoardTransferOverlay');
+        appNotify(data.message || ('Transferred ' + chosenIds.length + ' log(s) to ' + selectedTargetName + '.'), { type: 'success' });
+        if (typeof opts.onTransferred === 'function') {
+          opts.onTransferred(data);
+        } else {
+          window.setTimeout(function () { window.location.reload(); }, 900);
+        }
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Transfer failed.');
+        submitBtn.disabled = false;
+        submitBtn.textContent = '⇄ Transfer Selected';
+      }
+    });
+  };
+
+  // Global delegated click handler for small transfer icon buttons on board log cards
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest('.btn-open-transfer-modal');
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    var mode = btn.getAttribute('data-transfer-mode') || 'auth';
+    var clickedId = btn.getAttribute('data-intake-id') || '';
+    var sourcePartnerId = Number(btn.getAttribute('data-partner-id') || 0);
+    var sourceClientName = btn.getAttribute('data-client-name') || '';
+    if (!clickedId || !sourcePartnerId) return;
+
+    // Gather all active transfer buttons on this page belonging to the same source client
+    var allBtns = Array.from(document.querySelectorAll('.btn-open-transfer-modal'));
+    var seen = new Set();
+    var logsForClient = [];
+    allBtns.forEach(function (b) {
+      var pid = Number(b.getAttribute('data-partner-id') || 0);
+      var id = b.getAttribute('data-intake-id') || '';
+      if (pid === sourcePartnerId && id && !seen.has(id)) {
+        seen.add(id);
+        logsForClient.push({
+          id: id,
+          productName: b.getAttribute('data-product-name') || 'Board',
+          qty: b.getAttribute('data-qty') || '1',
+          date: b.getAttribute('data-date') || '',
+        });
+      }
+    });
+
+    var csrfMeta = document.querySelector('meta[name="csrf-token"]');
+    var csrfInput = document.querySelector('input[name="_csrf"]');
+    var csrfToken = (csrfMeta && csrfMeta.getAttribute('content')) || (csrfInput && csrfInput.value) || '';
+
+    window.openBoardTransferModal({
+      clickedId: clickedId,
+      sourcePartnerId: sourcePartnerId,
+      sourceClientName: sourceClientName,
+      logsForClient: logsForClient,
+      searchEndpoint: mode === 'public' ? '/public/board-logs/partners/search' : '/shop-floor/partners/search',
+      similarEndpoint: mode === 'public' ? '/public/board-logs/partners/similar' : '/shop-floor/partners/similar',
+      transferEndpoint: mode === 'public' ? '/public/board-logs/transfer-client' : '/shop-floor/boards/transfer-client',
+      requirePin: mode === 'public',
+      csrfToken: csrfToken,
+    });
+  });
+})();

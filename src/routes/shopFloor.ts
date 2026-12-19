@@ -93,6 +93,7 @@ import {
   revertBoardIntakeEntry,
   syncBoardIntakeEntry,
   matchBoardIntakeToClientImmediate,
+  transferBoardIntakeEntriesToClient,
   completeBoardIntakeClientMatchInBackground,
   retryDueBoardIntakeEntries,
 } from '../services/boardIntakeSyncService';
@@ -111,6 +112,8 @@ import { normalizeBoardLogRecipients } from '../utils/helpers';
 import { isAccountDeactivated } from '../utils/accountStatus';
 import { isExcludedFromBoardLogs, isExcludedFromOperators } from '../utils/shopFloorReporting';
 import { verifyEmployeeAttendancePin } from '../services/operatorPinVerificationService';
+import { findSimilarClientPartners } from '../services/similarClientNameService';
+import { getCustomerPartnerMirror } from '../models/repositories';
 import {
   authorizeShopFloorDevice,
   isRequestOnSiteNetwork,
@@ -3441,6 +3444,73 @@ router.get('/public/board-logs/partners/search', requireAuthorizedShopFloorDevic
   }
 });
 
+router.get('/public/board-logs/partners/similar', requireAuthorizedShopFloorDevice, async (req: Request, res: Response) => {
+  try {
+    const partnerId = Number(req.query.partnerId || req.query.partner_id || 0);
+    const name = String(req.query.name || '').trim();
+    if (!name) {
+      res.json({ ok: true, similar: [] });
+      return;
+    }
+    const catalog = await getCustomerPartnerMirror(2000);
+    const similar = findSimilarClientPartners({ partnerId, name }, catalog, 8);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, selected: { partnerId, name }, similar });
+  } catch (err) {
+    res.status(500).json({ ok: false, similar: [] });
+  }
+});
+
+router.post('/public/board-logs/transfer-client', requireAuthorizedShopFloorDevice, async (req: Request, res: Response) => {
+  const rawIds = Array.isArray(req.body?.entryIds)
+    ? req.body.entryIds
+    : typeof req.body?.entryIds === 'string'
+      ? req.body.entryIds.split(',')
+      : [];
+  const entryIds = rawIds.map((id: unknown) => String(id || '').trim()).filter(Boolean);
+  const targetPartnerId = Number(req.body?.targetPartnerId || req.body?.partner_id || 0);
+  const targetCustomerName = String(req.body?.targetCustomerName || req.body?.partner_name || '').trim();
+  const pin = String(req.body?.pin || '').trim();
+
+  if (!entryIds.length) {
+    res.status(400).json({ ok: false, error: 'Select at least one board log to transfer.' });
+    return;
+  }
+  if (!targetPartnerId || targetPartnerId <= 0) {
+    res.status(400).json({ ok: false, error: 'Please select a valid destination client.' });
+    return;
+  }
+  if (!pin) {
+    res.status(401).json({ ok: false, error: 'Your 4-digit Odoo attendance PIN is required to transfer board logs.' });
+    return;
+  }
+
+  const operator = await verifyEmployeeAttendancePin(pin);
+  if (!operator) {
+    res.status(401).json({ ok: false, error: 'Invalid attendance PIN. Please enter your valid 4-digit Odoo attendance PIN.' });
+    return;
+  }
+
+  try {
+    const result = await transferBoardIntakeEntriesToClient({
+      entryIds,
+      targetPartnerId,
+      targetCustomerName,
+      transferredBy: operator.name,
+    });
+    res.json({
+      ok: true,
+      ...result,
+      message: `Transferred ${result.transferredCount} board log${result.transferredCount === 1 ? '' : 's'} to ${result.targetCustomerName} by ${operator.name}.`,
+    });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to transfer board logs.',
+    });
+  }
+});
+
 router.get('/public/board-logs/status', requireAuthorizedShopFloorDevice, async (req: Request, res: Response) => {
   try {
     const rawIds = typeof req.query.ids === 'string'
@@ -4811,6 +4881,74 @@ router.get('/shop-floor/partners/search', async (req: Request, res: Response) =>
   } catch (err) {
     console.error('[shopFloorRouter] Failed to search partner records from MySQL:', err);
     res.status(500).json({ ok: false, results: [] });
+  }
+});
+
+router.get('/shop-floor/partners/similar', async (req: Request, res: Response) => {
+  if (!req.authUser) {
+    res.status(401).json({ ok: false, similar: [] });
+    return;
+  }
+
+  try {
+    const partnerId = Number(req.query.partnerId || req.query.partner_id || 0);
+    const name = String(req.query.name || '').trim();
+    if (!name) {
+      res.json({ ok: true, similar: [] });
+      return;
+    }
+    const catalog = await getCustomerPartnerMirror(2000);
+    const similar = findSimilarClientPartners({ partnerId, name }, catalog, 8);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, selected: { partnerId, name }, similar });
+  } catch (err) {
+    res.status(500).json({ ok: false, similar: [] });
+  }
+});
+
+router.post('/shop-floor/boards/transfer-client', async (req: Request, res: Response) => {
+  if (!req.authUser) {
+    res.status(401).json({ ok: false, error: 'Please sign in first.' });
+    return;
+  }
+
+  const rawIds = Array.isArray(req.body?.entryIds)
+    ? req.body.entryIds
+    : typeof req.body?.entryIds === 'string'
+      ? req.body.entryIds.split(',')
+      : [];
+  const entryIds = rawIds.map((id: unknown) => String(id || '').trim()).filter(Boolean);
+  const targetPartnerId = Number(req.body?.targetPartnerId || req.body?.partner_id || 0);
+  const targetCustomerName = String(req.body?.targetCustomerName || req.body?.partner_name || '').trim();
+  const actor = req.viewingAsUser || req.authUser;
+  const transferredBy = String(actor?.displayName || actor?.email || 'Shop Floor').trim();
+
+  if (!entryIds.length) {
+    res.status(400).json({ ok: false, error: 'Select at least one board log to transfer.' });
+    return;
+  }
+  if (!targetPartnerId || targetPartnerId <= 0) {
+    res.status(400).json({ ok: false, error: 'Please select a valid destination client.' });
+    return;
+  }
+
+  try {
+    const result = await transferBoardIntakeEntriesToClient({
+      entryIds,
+      targetPartnerId,
+      targetCustomerName,
+      transferredBy,
+    });
+    res.json({
+      ok: true,
+      ...result,
+      message: `Transferred ${result.transferredCount} board log${result.transferredCount === 1 ? '' : 's'} to ${result.targetCustomerName}.`,
+    });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to transfer board logs.',
+    });
   }
 });
 

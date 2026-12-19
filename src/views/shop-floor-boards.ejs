@@ -1557,6 +1557,19 @@
                                       data-qty="<%= item.quantity %>" style="font-size:0.76rem;">
                                       🔗 Match Client
                                     </button>
+                                    <% } else if (!isPendingClient && Number(item.partner_id || 0) > 0 && item.status !=='reverted' && !item.reverted_at) { %>
+                                    <button type="button"
+                                      class="btn btn-sm btn-outline-secondary rounded-pill px-2 py-0.5 btn-open-transfer-modal"
+                                      data-transfer-mode="auth"
+                                      data-intake-id="<%= item.id %>"
+                                      data-partner-id="<%= item.partner_id %>"
+                                      data-client-name="<%= item.customer_name %>"
+                                      data-product-name="<%= item.product_name %>"
+                                      data-qty="<%= item.quantity %>"
+                                      data-date="<%= item.arrival_date || String(item.created_at || '').slice(0, 10) %>"
+                                      title="Transfer board log(s) from <%= item.customer_name %> to another client"
+                                      aria-label="Transfer board log to another client"
+                                      style="font-size:0.74rem;line-height:1.2;">⇄</button>
                                     <% } %>
                                       <% if (item.status==='failed' ) { %>
                                         <form method="post"
@@ -2271,6 +2284,24 @@
             closeDropdown();
             if (onSelectCallback) {
               onSelectCallback(item);
+            }
+            if (Number(id) > 0 && name && typeof window.checkAndWarnSimilarClients === 'function') {
+              window.checkAndWarnSimilarClients({
+                partnerId: Number(id),
+                partnerName: name,
+                endpoint: '/shop-floor/partners/similar',
+                onPickAlternative: function (alt) {
+                  hidden.value = String(alt.partnerId);
+                  input.value = alt.name;
+                  input.classList.remove('is-invalid');
+                  if (onSelectCallback) {
+                    var synthetic = document.createElement('button');
+                    synthetic.setAttribute('data-id', String(alt.partnerId));
+                    synthetic.setAttribute('data-name', alt.name);
+                    onSelectCallback(synthetic);
+                  }
+                },
+              });
             }
           }
 
