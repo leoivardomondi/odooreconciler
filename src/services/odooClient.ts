@@ -2886,17 +2886,14 @@ export class OdooClient {
       // Consumed components are fully satisfied
       if (state === 'done') continue;
 
-      // If state is assigned and available >= required, move is satisfied
-      if (state === 'assigned' && availableQty >= requiredQty) continue;
-
       const productId = Array.isArray(move.product_id) ? move.product_id[0] : 0;
       const productName = Array.isArray(move.product_id) ? move.product_id[1] : 'Unknown Product';
       const uom = Array.isArray(move.product_uom) ? move.product_uom[1] : 'Units';
       const isBoard = isBoardProductName(productName);
 
-      // Before noting that the MO needs stock for a board component, first check records
-      // to see if there were board logs related to this exact match (board intake logs,
-      // loaded shop floor pending processes, or PO receipts).
+      // For board components on client MOs, ALWAYS require a matching gate board log, loaded
+      // pending process, or received PO line — do NOT allow Odoo's global warehouse stock
+      // (e.g. another client's boards making state === 'assigned') to bypass gate board logging!
       if (isBoard) {
         const match = findMatchingBoardLog({
           moId: production.id,
@@ -2914,7 +2911,26 @@ export class OdooClient {
         if (match.hasMatch) {
           continue;
         }
+        // If this is a client-linked MO and no board log / loaded process / PO receipt exists,
+        // block even if Odoo shows generic warehouse stock assigned.
+        if (clientId || clientName) {
+          missingComponents.push({
+            id: move.id,
+            productId,
+            productName,
+            requiredQty,
+            availableQty: 0,
+            missingQty: requiredQty,
+            uom,
+            state: 'unlogged_board',
+            isBoard: true,
+          });
+          continue;
+        }
       }
+
+      // Non-board components (or internal MOs with no client): if assigned and available >= required, move is satisfied
+      if (state === 'assigned' && availableQty >= requiredQty) continue;
 
       // Otherwise component is missing or partially missing
       const missingQty = Math.max(0, requiredQty - availableQty);

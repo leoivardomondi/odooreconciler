@@ -3652,7 +3652,7 @@ async function handlePublicWorkOrderAction(req, res) {
             startedAt: Date.now(),
         });
         let stockCheck = null;
-        if (action === 'start' && !isResuming) {
+        if ((action === 'start' && !isResuming) || action === 'finish') {
             const settings = await (0, repositories_1.getSettings)();
             const client = new odooClient_1.OdooClient(settings.odoo);
             stockCheck = await client.checkManufacturingOrderStockAvailability(moId);
@@ -3661,12 +3661,13 @@ async function handlePublicWorkOrderAction(req, res) {
                     .slice(0, 5)
                     .map((c) => `${c.productName} (Need ${c.missingQty} ${c.uom})`)
                     .join(', ') + (stockCheck.missingComponents.length > 5 ? ` and ${stockCheck.missingComponents.length - 5} more` : '');
-                const message = `Cannot start ${stockCheck.moName}: Missing required components in stock (${missingSummary}). Raw materials must be logged at factory intake before cutting or processing can start.`;
+                const actionVerb = action === 'finish' ? 'finish or close' : 'start';
+                const message = `Cannot ${actionVerb} ${stockCheck.moName}: Missing required components in stock (${missingSummary}). Raw materials must be logged at factory intake before cutting or completion.`;
                 exports.inFlightWorkOrderSyncs.delete(moId);
                 res.status(409).json({
                     ok: false,
                     code: 'stock_missing',
-                    action: 'start',
+                    action,
                     moId,
                     moName: stockCheck.moName,
                     message,
@@ -4378,7 +4379,7 @@ async function handleAdvanceMo(req, res) {
         const client = new odooClient_1.OdooClient(settings.odoo);
         const [permCheck, stockCheck] = await Promise.all([
             client.checkManufacturingOrderWorkcenterPermission(moId, action, employeeId),
-            !isResuming ? client.checkManufacturingOrderStockAvailability(moId) : Promise.resolve(null),
+            (!isResuming || action === 'finish') ? client.checkManufacturingOrderStockAvailability(moId) : Promise.resolve(null),
         ]);
         if (!permCheck.allowed) {
             const permMsg = permCheck.message || 'You are not assigned to this work center in Odoo.';
