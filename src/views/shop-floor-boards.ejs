@@ -279,19 +279,23 @@
         width: 100% !important;
       }
 
-      /* Floating ("Hanging") Blue + Action Button for instant jump to Board Log Form */
+      /* Floating ("Hanging") Blue "Add Board" Action Button for instant jump to Board Log Form */
       #floatingBoardLogFab {
         position: fixed;
         bottom: 24px;
         right: 24px;
-        z-index: 1040;
-        width: 56px;
-        height: 56px;
+        z-index: 1050;
+        height: 48px;
+        padding: 0 22px;
         border-radius: 9999px;
         border: none;
         background: linear-gradient(135deg, #2563eb, #1d4ed8);
         color: #ffffff;
-        box-shadow: 0 8px 24px rgba(37, 99, 235, 0.38);
+        font-size: 0.95rem;
+        font-weight: 700;
+        letter-spacing: 0.01em;
+        white-space: nowrap;
+        box-shadow: 0 8px 24px rgba(37, 99, 235, 0.42);
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -300,24 +304,28 @@
       }
 
       #floatingBoardLogFab:hover {
-        transform: translateY(-2px) scale(1.04);
-        box-shadow: 0 12px 28px rgba(29, 78, 216, 0.48);
+        transform: translateY(-2px) scale(1.03);
+        box-shadow: 0 12px 28px rgba(29, 78, 216, 0.5);
         background: linear-gradient(135deg, #1d4ed8, #1e40af);
       }
 
       #floatingBoardLogFab:active {
-        transform: scale(0.96);
+        transform: scale(0.97);
       }
 
       @media (max-width: 575.98px) {
         #floatingBoardLogFab {
           bottom: 18px;
           right: 16px;
-          width: 52px;
-          height: 52px;
+          height: 44px;
+          padding: 0 18px;
+          font-size: 0.875rem;
         }
       }
     </style>
+
+    <!-- Floating ("Hanging") Blue "Add Board" Button rendered immediately at top of page -->
+    <button type="button" id="floatingBoardLogFab" title="Add Board" aria-label="Add Board" data-no-loading="true">Add Board</button>
 
     <main class="container my-4">
       <%- include('partials/shop-floor-nav', { activeShopFloorTab: 'boards' }) %>
@@ -1712,14 +1720,6 @@
                     </div>
                   </div>
                 </div>
-
-    <!-- Floating ("Hanging") Blue + Button to jump instantly to the Board Log Form -->
-    <button type="button" id="floatingBoardLogFab" title="Jump to Board Log Form" aria-label="Jump to Board Log Form" data-no-loading="true">
-      <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round">
-        <line x1="12" y1="5" x2="12" y2="19"></line>
-        <line x1="5" y1="12" x2="19" y2="12"></line>
-      </svg>
-    </button>
     </main>
 
     <script>
