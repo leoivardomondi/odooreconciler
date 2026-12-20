@@ -389,8 +389,70 @@ export interface PoJobSummaryAuditResult {
   | 'no_job_summary_found'
   | 'no_so_origin'
   | 'skipped_excluded_company'
-  | 'skipped_unconfirmed_po';
+  | 'skipped_unconfirmed_po'
+  | 'skipped_goods_only';
   summary: string;
+}
+
+const JOB_SUMMARY_SERVICE_LINE_PATTERN =
+  /\b(?:edge\s*band(?:ing)?\s*services?|cutting\s*services?|board\s*cutting|panel\s*cutting|sizing\s*services?|grooving|drilling|hinge\s*boring|cnc\b|routing\s*services?|lamination\s*services?|beveling|edging\s*services?|banding\s*services?)\b/i;
+
+const PHYSICAL_GOOD_ROLL_PATTERN = /\b(?:edge\s*band(?:ing)?\s*rolls?|edging\s*rolls?)\b/i;
+
+const NON_PRODUCTION_SERVICE_PATTERN = /\b(?:transport|delivery|shipping|freight|consultation|rent)\b/i;
+
+/**
+ * Returns true if a Sales Order line represents a workshop/production service
+ * (e.g. Cutting Service, Edge Banding Service, Grooving, Drilling) that requires
+ * a Job Summary PDF, and false for physical goods (e.g. Edge Band Rolls 1mm (Off White),
+ * boards, hardware, adhesives) sold without workshop services.
+ */
+export function doesSaleOrderLineRequireJobSummary(
+  line: {
+    product_id?: [number, string] | false | null;
+    name?: string | null;
+    display_type?: string | false | null;
+  },
+  productType?: string | null,
+): boolean {
+  if (line.display_type) return false;
+  const label = [relationLabel(line.product_id), String(line.name || '')].filter(Boolean).join(' ').trim();
+  if (!label) return false;
+
+  // Explicit physical goods such as "Edge Band Rolls 1mm (Off White)" are goods, not services.
+  if (PHYSICAL_GOOD_ROLL_PATTERN.test(label) && !/\bservice\b/i.test(label)) {
+    return false;
+  }
+
+  // Workshop / cutting / edge-banding services (even when configured as MTO goods with BoMs in Odoo)
+  if (JOB_SUMMARY_SERVICE_LINE_PATTERN.test(label)) {
+    return true;
+  }
+
+  // Generic Odoo service products (excluding transport/delivery/consultation/rent)
+  if (String(productType || '').toLowerCase() === 'service' && !NON_PRODUCTION_SERVICE_PATTERN.test(label)) {
+    return true;
+  }
+
+  return false;
+}
+
+export function doesSaleOrderRequireJobSummary(
+  lines: Array<{
+    product_id?: [number, string] | false | null;
+    name?: string | null;
+    display_type?: string | false | null;
+  }>,
+  productTypeById?: Map<number, string>,
+): boolean {
+  const productLines = (lines || []).filter((line) => !line.display_type && (line.product_id || line.name));
+  // If no lines could be loaded, fail open so we don't silently hide genuine missing Job Summaries.
+  if (productLines.length === 0) return true;
+  return productLines.some((line) => {
+    const pid = relationId(line.product_id);
+    const pType = pid && productTypeById ? productTypeById.get(pid) : undefined;
+    return doesSaleOrderLineRequireJobSummary(line, pType);
+  });
 }
 
 export interface OdooUserStakeholder {
@@ -1047,6 +1109,56 @@ export async function auditPurchaseOrderAgainstJobSummary(
   //      salesperson only if no open missing-Job-Summary activity already exists.
   // - In both cases: post at most ONE concise "Job Summary Required for PO ..." chatter note on the SO.
   if (!parsed || (!parsed.sheetMaterials?.length && !parsed.items?.length)) {
+    // Before requesting a Job Summary PDF, verify that the Sales Order actually contains
+    // a workshop/production service (e.g. Cutting Service, Edge Banding Service).
+    // Goods-only Sales Orders (such as "Edge Band Rolls 1mm (Off White)") do NOT require a Job Summary.
+    try {
+      const soLinesForCheck =
+        options?.preloadedSoLines ??
+        (await client.getSaleOrderLines(so.id).catch(() => []));
+      if (soLinesForCheck.length > 0) {
+        const productIds = [
+          ...new Set(
+            soLinesForCheck
+              .filter((line) => !line.display_type)
+              .map((line) => relationId(line.product_id))
+              .filter((id): id is number => Boolean(id)),
+          ),
+        ];
+        const productTypeById = new Map<number, string>();
+        if (productIds.length > 0) {
+          const prodRecords = await client
+            .searchReadRecords<{ id: number; type?: string | false }>('product.product', {
+              domain: [['id', 'in', productIds]],
+              fields: ['id', 'type'],
+              limit: productIds.length,
+            })
+            .catch(() => []);
+          for (const rec of prodRecords) {
+            if (rec?.id && rec.type) {
+              productTypeById.set(rec.id, String(rec.type));
+            }
+          }
+        }
+        if (!doesSaleOrderRequireJobSummary(soLinesForCheck, productTypeById)) {
+          return {
+            poId: po.id,
+            poName: po.name,
+            poState: po.state || null,
+            soId: so.id,
+            soName: so.name,
+            hasShortfall: false,
+            shortfalls: [],
+            verifiedItems: [],
+            actionTaken: 'skipped_goods_only',
+            summary: `Sales Order ${so.name} contains only goods (no cutting/edge-banding service lines); Job Summary is not required.`,
+          };
+        }
+      }
+    } catch {
+      // Non-fatal: continue with normal check if SO line inspection fails
+    }
+
     return withSaleOrderMissingJsLock(so.id, async () => {
       const immediatePoConfirm = isImmediatePoConfirmation(po, {
         triggerSource: options?.triggerSource,

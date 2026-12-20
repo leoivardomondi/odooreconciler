@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   extractSoNameFromOrigin,
   comparePoLinesWithSheetMaterials,
+  doesSaleOrderLineRequireJobSummary,
+  doesSaleOrderRequireJobSummary,
 } from './poJobSummaryAuditService';
 import { ParsedSheetMaterial, PurchaseOrderLine } from '../models/types';
 
@@ -397,5 +399,51 @@ test('comparePoLinesWithSheetMaterials accurately flags substrate mismatch (MDF 
   assert.ok(mismatchShortfall.includes('specifies MDF (Royal teak MDF 18mm, 23 sheet(s))'));
   assert.ok(mismatchShortfall.includes('PO ordered Particle Board (Royal teak particle 18mm, 23 sheet(s))'));
   assert.ok(mismatchShortfall.includes('Panel labels and edging specs will conflict with physical boards on the production floor'));
+});
+
+test('doesSaleOrderRequireJobSummary skips goods-only orders like Edge Band Rolls 1mm (Off White) and requires it for workshop services', () => {
+  // Goods-only SO: Edge Band Rolls 1mm (Off White) -> NOT a service, NO Job Summary request
+  assert.equal(
+    doesSaleOrderLineRequireJobSummary(
+      { product_id: [501, 'Edge Band Rolls 1mm (Off White)'], name: 'Edge Band Rolls 1mm (Off White)', display_type: false },
+      'consu',
+    ),
+    false,
+  );
+  assert.equal(
+    doesSaleOrderRequireJobSummary(
+      [{ product_id: [501, 'Edge Band Rolls 1mm (Off White)'], name: 'Edge Band Rolls 1mm (Off White)', display_type: false }],
+      new Map([[501, 'consu']]),
+    ),
+    false,
+  );
+
+  // Workshop services (even when Odoo product type is consu/MTO with BoM) -> REQUIRES Job Summary
+  assert.equal(
+    doesSaleOrderRequireJobSummary(
+      [{ product_id: [502, 'Edge Banding Service White 1mm'], name: 'Edge Banding Service White 1mm', display_type: false }],
+      new Map([[502, 'consu']]),
+    ),
+    true,
+  );
+  assert.equal(
+    doesSaleOrderRequireJobSummary(
+      [{ product_id: [503, 'Cutting Service 18mm'], name: 'Cutting Service 18mm', display_type: false }],
+      new Map([[503, 'consu']]),
+    ),
+    true,
+  );
+
+  // Mixed SO (goods + service) -> REQUIRES Job Summary
+  assert.equal(
+    doesSaleOrderRequireJobSummary(
+      [
+        { product_id: [501, 'Edge Band Rolls 1mm (Off White)'], name: 'Edge Band Rolls 1mm (Off White)', display_type: false },
+        { product_id: [503, 'Cutting Service 18mm'], name: 'Cutting Service 18mm', display_type: false },
+      ],
+      new Map([[501, 'consu'], [503, 'consu']]),
+    ),
+    true,
+  );
 });
 
