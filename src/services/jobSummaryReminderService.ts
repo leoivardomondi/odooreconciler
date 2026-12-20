@@ -31,6 +31,16 @@ const EDGE_BANDING_REMINDER_THRESHOLD = 1000;
 const EDGE_BANDING_LINE_PREFIX =
   /^\s*(?:\[[^\]]+\]\s*)?(?:edge\s+banding\s+services?|edge\s+band\s+services?)\b/i;
 
+const JOB_SUMMARY_EXCLUDED_CLIENT_PATTERNS = [
+  /\bflorence\s+masese\b/i,
+] as const;
+
+export function isJobSummaryExcludedClientName(name?: string | null): boolean {
+  const normalized = String(name || '').trim().replace(/\s+/g, ' ');
+  if (!normalized) return false;
+  return JOB_SUMMARY_EXCLUDED_CLIENT_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
 // Per-Sales-Order in-flight lock and short-term cache to prevent duplicate
 // activities or notes within the same scheduler run or concurrent webhook calls.
 const inFlightMissingJsLocks = new Map<number, Promise<unknown>>();
@@ -502,6 +512,15 @@ export async function ensureMissingJobSummaryReminder(
   filenameKeyword: string,
   preloadedAttachments?: AttachmentInfo[],
 ) {
+  const clientName = relationLabel(order.partner_id);
+  const salespersonName = relationLabel(order.user_id);
+  if (isJobSummaryExcludedClientName(clientName) || isJobSummaryExcludedClientName(salespersonName)) {
+    return {
+      status: 'excluded_client' as const,
+      clientName: clientName || salespersonName,
+    };
+  }
+
   return withSaleOrderMissingJsLock(order.id, async () => {
     const attachments = preloadedAttachments ?? (await client.getAttachments(order.id));
     const hasJobSummary = attachments.some((attachment) => isJobSummaryAttachment(attachment, filenameKeyword));

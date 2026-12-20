@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.MISSING_JOB_SUMMARY_ACTIVITY_PATTERNS = exports.DAILY_MISSING_JS_SWEEP_LOG_MESSAGE = exports.MISSING_JOB_SUMMARY_SWEEP_LOOKBACK_DAYS = exports.MISSING_JOB_SUMMARY_DAILY_SWEEP_MINUTE = exports.MISSING_JOB_SUMMARY_GRACE_MINUTES = exports.CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY = exports.JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY = void 0;
+exports.isJobSummaryExcludedClientName = isJobSummaryExcludedClientName;
 exports.resetMissingJobSummaryDedupeCaches = resetMissingJobSummaryDedupeCaches;
 exports.resetDailyMissingJobSummarySweepState = resetDailyMissingJobSummarySweepState;
 exports.parseOdooUtcDateMs = parseOdooUtcDateMs;
@@ -38,6 +39,15 @@ exports.MISSING_JOB_SUMMARY_ACTIVITY_PATTERNS = [
 ];
 const EDGE_BANDING_REMINDER_THRESHOLD = 1000;
 const EDGE_BANDING_LINE_PREFIX = /^\s*(?:\[[^\]]+\]\s*)?(?:edge\s+banding\s+services?|edge\s+band\s+services?)\b/i;
+const JOB_SUMMARY_EXCLUDED_CLIENT_PATTERNS = [
+    /\bflorence\s+masese\b/i,
+];
+function isJobSummaryExcludedClientName(name) {
+    const normalized = String(name || '').trim().replace(/\s+/g, ' ');
+    if (!normalized)
+        return false;
+    return JOB_SUMMARY_EXCLUDED_CLIENT_PATTERNS.some((pattern) => pattern.test(normalized));
+}
 // Per-Sales-Order in-flight lock and short-term cache to prevent duplicate
 // activities or notes within the same scheduler run or concurrent webhook calls.
 const inFlightMissingJsLocks = new Map();
@@ -409,6 +419,14 @@ async function closeOpenJobSummaryReminderActivities(client, orderId, feedback =
     return { ...result, activityIds: allIds };
 }
 async function ensureMissingJobSummaryReminder(client, order, filenameKeyword, preloadedAttachments) {
+    const clientName = relationLabel(order.partner_id);
+    const salespersonName = relationLabel(order.user_id);
+    if (isJobSummaryExcludedClientName(clientName) || isJobSummaryExcludedClientName(salespersonName)) {
+        return {
+            status: 'excluded_client',
+            clientName: clientName || salespersonName,
+        };
+    }
     return withSaleOrderMissingJsLock(order.id, async () => {
         const attachments = preloadedAttachments ?? (await client.getAttachments(order.id));
         const hasJobSummary = attachments.some((attachment) => (0, helpers_1.isJobSummaryAttachment)(attachment, filenameKeyword));

@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const node_test_1 = __importDefault(require("node:test"));
 const strict_1 = __importDefault(require("node:assert/strict"));
 const poJobSummaryAuditService_1 = require("./poJobSummaryAuditService");
+const jobSummaryReminderService_1 = require("./jobSummaryReminderService");
 (0, node_test_1.default)('extractSoNameFromOrigin correctly extracts Sales Order name from various PO origin patterns', () => {
     strict_1.default.equal((0, poJobSummaryAuditService_1.extractSoNameFromOrigin)('S02182'), 'S02182');
     strict_1.default.equal((0, poJobSummaryAuditService_1.extractSoNameFromOrigin)('s02182'), 'S02182');
@@ -390,4 +391,10 @@ const poJobSummaryAuditService_1 = require("./poJobSummaryAuditService");
         { product_id: [501, 'Edge Band Rolls 1mm (Off White)'], name: 'Edge Band Rolls 1mm (Off White)', display_type: false },
         { product_id: [503, 'Cutting Service 18mm'], name: 'Cutting Service 18mm', display_type: false },
     ], new Map([[501, 'consu'], [503, 'consu']])), true);
+});
+(0, node_test_1.default)('isJobSummaryExcludedClientName excludes FLORENCE MASESE regardless of casing or extra spaces', () => {
+    strict_1.default.equal((0, jobSummaryReminderService_1.isJobSummaryExcludedClientName)('FLORENCE MASESE'), true);
+    strict_1.default.equal((0, jobSummaryReminderService_1.isJobSummaryExcludedClientName)('Florence   Masese'), true);
+    strict_1.default.equal((0, jobSummaryReminderService_1.isJobSummaryExcludedClientName)('ARTEC INTERIORS'), false);
+    strict_1.default.equal((0, jobSummaryReminderService_1.isJobSummaryExcludedClientName)(''), false);
 });

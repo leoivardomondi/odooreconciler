@@ -19,6 +19,7 @@ import { createTodoActivity, findOpenActivities, closeActivities, stripSummaryTi
 import {
   CHARLES_WAITING_JOB_SUMMARY_ACTIVITY_SUMMARY,
   JOB_SUMMARY_REMINDER_ACTIVITY_SUMMARY,
+  isJobSummaryExcludedClientName,
   isMissingJobSummaryActivitySummary,
   parseOdooUtcDateMs,
   postSingleMissingJobSummarySaleOrderNote,
@@ -390,7 +391,8 @@ export interface PoJobSummaryAuditResult {
   | 'no_so_origin'
   | 'skipped_excluded_company'
   | 'skipped_unconfirmed_po'
-  | 'skipped_goods_only';
+  | 'skipped_goods_only'
+  | 'skipped_excluded_client';
   summary: string;
 }
 
@@ -1111,6 +1113,21 @@ export async function auditPurchaseOrderAgainstJobSummary(
   //      salesperson only if no open missing-Job-Summary activity already exists.
   // - In both cases: post at most ONE concise "Job Summary Required for PO ..." chatter note on the SO.
   if (!parsed || (!parsed.sheetMaterials?.length && !parsed.items?.length)) {
+    if (isJobSummaryExcludedClientName(clientName) || isJobSummaryExcludedClientName(salespersonName)) {
+      return {
+        poId: po.id,
+        poName: po.name,
+        poState: po.state || null,
+        soId: so.id,
+        soName: so.name,
+        hasShortfall: false,
+        shortfalls: [],
+        verifiedItems: [],
+        actionTaken: 'skipped_excluded_client',
+        summary: `Sales Order ${so.name} belongs to excluded client "${clientName || salespersonName}"; Job Summary request skipped.`,
+      };
+    }
+
     // Before requesting a Job Summary PDF, verify that the Sales Order actually contains
     // a workshop/production service (e.g. Cutting Service, Edge Banding Service).
     // Goods-only Sales Orders (such as "Edge Band Rolls 1mm (Off White)") do NOT require a Job Summary.

@@ -6,6 +6,7 @@ import {
   doesSaleOrderLineRequireJobSummary,
   doesSaleOrderRequireJobSummary,
 } from './poJobSummaryAuditService';
+import { isJobSummaryExcludedClientName } from './jobSummaryReminderService';
 import { ParsedSheetMaterial, PurchaseOrderLine } from '../models/types';
 
 test('extractSoNameFromOrigin correctly extracts Sales Order name from various PO origin patterns', () => {
@@ -460,5 +461,12 @@ test('doesSaleOrderRequireJobSummary skips goods-only orders like Edge Band Roll
     ),
     true,
   );
+});
+
+test('isJobSummaryExcludedClientName excludes FLORENCE MASESE regardless of casing or extra spaces', () => {
+  assert.equal(isJobSummaryExcludedClientName('FLORENCE MASESE'), true);
+  assert.equal(isJobSummaryExcludedClientName('Florence   Masese'), true);
+  assert.equal(isJobSummaryExcludedClientName('ARTEC INTERIORS'), false);
+  assert.equal(isJobSummaryExcludedClientName(''), false);
 });
 

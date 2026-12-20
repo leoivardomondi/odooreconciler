@@ -794,6 +794,20 @@ async function auditPurchaseOrderAgainstJobSummary(client, purchaseOrderId, prov
     //      salesperson only if no open missing-Job-Summary activity already exists.
     // - In both cases: post at most ONE concise "Job Summary Required for PO ..." chatter note on the SO.
     if (!parsed || (!parsed.sheetMaterials?.length && !parsed.items?.length)) {
+        if ((0, jobSummaryReminderService_1.isJobSummaryExcludedClientName)(clientName) || (0, jobSummaryReminderService_1.isJobSummaryExcludedClientName)(salespersonName)) {
+            return {
+                poId: po.id,
+                poName: po.name,
+                poState: po.state || null,
+                soId: so.id,
+                soName: so.name,
+                hasShortfall: false,
+                shortfalls: [],
+                verifiedItems: [],
+                actionTaken: 'skipped_excluded_client',
+                summary: `Sales Order ${so.name} belongs to excluded client "${clientName || salespersonName}"; Job Summary request skipped.`,
+            };
+        }
         // Before requesting a Job Summary PDF, verify that the Sales Order actually contains
         // a workshop/production service (e.g. Cutting Service, Edge Banding Service).
         // Goods-only Sales Orders (such as "Edge Band Rolls 1mm (Off White)") do NOT require a Job Summary.
