@@ -2907,9 +2907,13 @@ async function handlePublicBoardLogs(req, res) {
             return;
         }
         const customers = await (0, customerMirrorService_1.getCustomersForPage)().catch(() => []);
-        const publicPendingProcesses = await (0, repositories_1.getPendingShopFloorProcesses)().catch(() => []);
+        const [publicPendingProcs, publicLoadedProcs] = await Promise.all([
+            (0, repositories_1.getPendingShopFloorProcesses)({ status: 'pending' }).catch(() => []),
+            (0, repositories_1.getPendingShopFloorProcesses)({ status: 'loaded' }).catch(() => []),
+        ]);
+        const publicAllProcesses = [...publicPendingProcs, ...publicLoadedProcs];
         const publicRecheckHints = (0, boardProductClassifier_2.computeBoardRecheckHints)({
-            expectedRequirements: publicPendingProcesses.map((p) => ({
+            expectedRequirements: publicAllProcesses.map((p) => ({
                 key: `${p.mo_id}:${p.product_id}`,
                 partnerId: p.partner_id || null,
                 clientName: p.partner_name || null,
@@ -2924,6 +2928,7 @@ async function handlePublicBoardLogs(req, res) {
                 productId: l.product_id || null,
                 productName: l.product_name || '',
                 isReverted: Boolean(l.reverted_at) || String(l.status || '') === 'reverted',
+                hasVerifiedMatch: Boolean(l.is_purchase) || Boolean(String(l.purchase_order_reference || '').trim()),
             })),
         });
         res.render('public-board-logs', {
@@ -4062,8 +4067,13 @@ router.get('/shop-floor/boards', async (req, res) => {
         if (!pendingProcesses.length && !isRefresh) {
             void (0, shopFloorPendingSyncService_1.syncPendingProcessesFromOdoo)(false).catch(() => null);
         }
-        // Compute "Recheck Type" / "Recheck Color" hints between pending board requests and active board logs
-        const allClientProcesses = await (0, repositories_1.getPendingShopFloorProcesses)().catch(() => pendingProcesses);
+        // Compute "Recheck Type" / "Recheck Color" hints between pending board requests and active board logs.
+        // Include BOTH pending and loaded processes so already-fulfilled boards are recognized as expected!
+        const [pendingClientProcesses, loadedClientProcesses] = await Promise.all([
+            (0, repositories_1.getPendingShopFloorProcesses)({ status: 'pending' }).catch(() => pendingProcesses),
+            (0, repositories_1.getPendingShopFloorProcesses)({ status: 'loaded' }).catch(() => []),
+        ]);
+        const allClientProcesses = [...pendingClientProcesses, ...loadedClientProcesses];
         const boardRecheckHints = (0, boardProductClassifier_2.computeBoardRecheckHints)({
             expectedRequirements: allClientProcesses.map((p) => ({
                 key: `${p.mo_id}:${p.product_id}`,
@@ -4080,6 +4090,7 @@ router.get('/shop-floor/boards', async (req, res) => {
                 productId: l.product_id || null,
                 productName: l.product_name || '',
                 isReverted: Boolean(l.reverted_at) || String(l.status || '') === 'reverted',
+                hasVerifiedMatch: Boolean(l.is_purchase) || Boolean(String(l.purchase_order_reference || '').trim()),
             })),
         });
         const annotatedStockAlerts = localStockAlerts.map((alert) => {

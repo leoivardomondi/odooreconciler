@@ -379,6 +379,8 @@ export interface BoardRecheckLogInput {
   productId?: number | null;
   productName: string;
   isReverted?: boolean;
+  /** True when this board log already matched a Purchase Order or verified order line (never flag as unexpected). */
+  hasVerifiedMatch?: boolean;
 }
 
 function makeClientGroupKey(partnerId?: number | null, clientName?: string | null): string {
@@ -438,7 +440,7 @@ export function computeBoardRecheckHints(input: {
 
   const logsByClient = new Map<string, BoardRecheckLogInput[]>();
   for (const log of input.loggedBoards || []) {
-    if (log.isReverted) continue;
+    if (log.isReverted || log.hasVerifiedMatch) continue;
     const cKey = makeClientGroupKey(log.partnerId, log.clientName);
     if (!cKey || !log.productName) continue;
     if (!logsByClient.has(cKey)) logsByClient.set(cKey, []);

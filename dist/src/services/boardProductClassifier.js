@@ -343,7 +343,7 @@ function computeBoardRecheckHints(input) {
     }
     const logsByClient = new Map();
     for (const log of input.loggedBoards || []) {
-        if (log.isReverted)
+        if (log.isReverted || log.hasVerifiedMatch)
             continue;
         const cKey = makeClientGroupKey(log.partnerId, log.clientName);
         if (!cKey || !log.productName)

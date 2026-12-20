@@ -3403,9 +3403,13 @@ async function handlePublicBoardLogs(req: Request, res: Response): Promise<void>
     }
 
     const customers = await getCustomersForPage().catch(() => []);
-    const publicPendingProcesses = await getPendingShopFloorProcesses().catch(() => []);
+    const [publicPendingProcs, publicLoadedProcs] = await Promise.all([
+      getPendingShopFloorProcesses({ status: 'pending' }).catch(() => []),
+      getPendingShopFloorProcesses({ status: 'loaded' }).catch(() => []),
+    ]);
+    const publicAllProcesses = [...publicPendingProcs, ...publicLoadedProcs];
     const publicRecheckHints = computeBoardRecheckHints({
-      expectedRequirements: publicPendingProcesses.map((p: any) => ({
+      expectedRequirements: publicAllProcesses.map((p: any) => ({
         key: `${p.mo_id}:${p.product_id}`,
         partnerId: p.partner_id || null,
         clientName: p.partner_name || null,
@@ -3420,6 +3424,7 @@ async function handlePublicBoardLogs(req: Request, res: Response): Promise<void>
         productId: l.product_id || null,
         productName: l.product_name || '',
         isReverted: Boolean(l.reverted_at) || String(l.status || '') === 'reverted',
+        hasVerifiedMatch: Boolean(l.is_purchase) || Boolean(String(l.purchase_order_reference || '').trim()),
       })),
     });
 
@@ -4719,8 +4724,13 @@ router.get('/shop-floor/boards', async (req: Request, res: Response) => {
       void syncPendingProcessesFromOdoo(false).catch(() => null);
     }
 
-    // Compute "Recheck Type" / "Recheck Color" hints between pending board requests and active board logs
-    const allClientProcesses = await getPendingShopFloorProcesses().catch(() => pendingProcesses);
+    // Compute "Recheck Type" / "Recheck Color" hints between pending board requests and active board logs.
+    // Include BOTH pending and loaded processes so already-fulfilled boards are recognized as expected!
+    const [pendingClientProcesses, loadedClientProcesses] = await Promise.all([
+      getPendingShopFloorProcesses({ status: 'pending' }).catch(() => pendingProcesses),
+      getPendingShopFloorProcesses({ status: 'loaded' }).catch(() => []),
+    ]);
+    const allClientProcesses = [...pendingClientProcesses, ...loadedClientProcesses];
     const boardRecheckHints = computeBoardRecheckHints({
       expectedRequirements: allClientProcesses.map((p: any) => ({
         key: `${p.mo_id}:${p.product_id}`,
@@ -4737,6 +4747,7 @@ router.get('/shop-floor/boards', async (req: Request, res: Response) => {
         productId: l.product_id || null,
         productName: l.product_name || '',
         isReverted: Boolean(l.reverted_at) || String(l.status || '') === 'reverted',
+        hasVerifiedMatch: Boolean(l.is_purchase) || Boolean(String(l.purchase_order_reference || '').trim()),
       })),
     });
 
