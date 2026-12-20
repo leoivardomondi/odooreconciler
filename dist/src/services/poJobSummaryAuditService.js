@@ -297,13 +297,13 @@ async function sendCharlesAuditOutcomeFollowUpEmail(params) {
     }
 }
 const JOB_SUMMARY_SERVICE_LINE_PATTERN = /\b(?:edge\s*band(?:ing)?\s*services?|cutting\s*services?|board\s*cutting|panel\s*cutting|sizing\s*services?|grooving|drilling|hinge\s*boring|cnc\b|routing\s*services?|lamination\s*services?|beveling|edging\s*services?|banding\s*services?)\b/i;
-const PHYSICAL_GOOD_ROLL_PATTERN = /\b(?:edge\s*band(?:ing)?\s*rolls?|edging\s*rolls?)\b/i;
+const PHYSICAL_GOOD_MATERIAL_PATTERN = /\b(?:rolls?|glue|adhesive|tape|strips?|bits?|blades?|screws?|hinges?|slides?|handles?|locks?|profiles?|pvc|melamine|mdf|particle|plywood|blockboard|backer|waterproof\s+panel|laminate\s+sheet|silicone|glass|mirror)\b/i;
 const NON_PRODUCTION_SERVICE_PATTERN = /\b(?:transport|delivery|shipping|freight|consultation|rent)\b/i;
 /**
  * Returns true if a Sales Order line represents a workshop/production service
  * (e.g. Cutting Service, Edge Banding Service, Grooving, Drilling) that requires
- * a Job Summary PDF, and false for physical goods (e.g. Edge Band Rolls 1mm (Off White),
- * boards, hardware, adhesives) sold without workshop services.
+ * a Job Summary PDF, and false for physical goods/materials (e.g. Edge Band Rolls,
+ * PVC edge bands, glue, raw boards, hardware, tools) sold without workshop services.
  */
 function doesSaleOrderLineRequireJobSummary(line, productType) {
     if (line.display_type)
@@ -311,8 +311,9 @@ function doesSaleOrderLineRequireJobSummary(line, productType) {
     const label = [relationLabel(line.product_id), String(line.name || '')].filter(Boolean).join(' ').trim();
     if (!label)
         return false;
-    // Explicit physical goods such as "Edge Band Rolls 1mm (Off White)" are goods, not services.
-    if (PHYSICAL_GOOD_ROLL_PATTERN.test(label) && !/\bservice\b/i.test(label)) {
+    // Explicit physical goods/materials (rolls, glue, boards, hardware, blades/bits, etc.)
+    // without "service" in the name are goods, not workshop services.
+    if (PHYSICAL_GOOD_MATERIAL_PATTERN.test(label) && !/\bservice\b/i.test(label)) {
         return false;
     }
     // Workshop / cutting / edge-banding services (even when configured as MTO goods with BoMs in Odoo)

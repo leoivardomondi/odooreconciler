@@ -402,18 +402,33 @@ test('comparePoLinesWithSheetMaterials accurately flags substrate mismatch (MDF 
 });
 
 test('doesSaleOrderRequireJobSummary skips goods-only orders like Edge Band Rolls 1mm (Off White) and requires it for workshop services', () => {
-  // Goods-only SO: Edge Band Rolls 1mm (Off White) -> NOT a service, NO Job Summary request
-  assert.equal(
-    doesSaleOrderLineRequireJobSummary(
-      { product_id: [501, 'Edge Band Rolls 1mm (Off White)'], name: 'Edge Band Rolls 1mm (Off White)', display_type: false },
-      'consu',
-    ),
-    false,
-  );
+  // Goods-only SO: Edge Band Rolls, glue, boards, hardware, bits/blades -> NOT a service, NO Job Summary request
+  for (const goodName of [
+    'Edge Band Rolls 1mm (Off White)',
+    'PVC Edge Band 2mm Walnut',
+    'Edge Banding Glue 25kg',
+    'White Particle 18mm',
+    'Light Grey MDF 18mm',
+    'Soft Close Hinges',
+    'Drilling Bit 35mm',
+    'Grooving Blade 180mm',
+  ]) {
+    assert.equal(
+      doesSaleOrderLineRequireJobSummary(
+        { product_id: [501, goodName], name: goodName, display_type: false },
+        'consu',
+      ),
+      false,
+      `${goodName} should be treated as a good, not a service`,
+    );
+  }
   assert.equal(
     doesSaleOrderRequireJobSummary(
-      [{ product_id: [501, 'Edge Band Rolls 1mm (Off White)'], name: 'Edge Band Rolls 1mm (Off White)', display_type: false }],
-      new Map([[501, 'consu']]),
+      [
+        { product_id: [501, 'Edge Band Rolls 1mm (Off White)'], name: 'Edge Band Rolls 1mm (Off White)', display_type: false },
+        { product_id: [504, 'White Particle 18mm'], name: 'White Particle 18mm', display_type: false },
+      ],
+      new Map([[501, 'consu'], [504, 'consu']]),
     ),
     false,
   );
