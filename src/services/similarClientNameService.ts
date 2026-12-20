@@ -233,11 +233,24 @@ export function findSimilarClientPartners(
       }
     }
 
-    // Require at least 2 close/matching name parts whenever both names have 2+ tokens
-    // so sharing a single common surname (e.g. "ALFONCE OKOTH" vs "JAMES OKOTH" / "MIKE OKOTH")
-    // does not trigger false warnings.
+    // 3. First-name spelling/phonetic variant check (e.g. "ALFONCE OKOTH" vs "ALPHONCE OTIENO",
+    // "CATHERINE ..." vs "KATHERINE ..."). Never match on a shared surname alone (e.g. "OKOTH").
+    const sFirst = selectedTokens[0];
+    const cFirst = candTokens[0];
+    const firstNameRes = sFirst && cFirst ? areTokensSimilar(sFirst, cFirst) : null;
+    const isFirstNameVariantMatch = Boolean(
+      firstNameRes?.matched &&
+      firstNameRes.kind !== 'exact' &&
+      sFirst &&
+      cFirst &&
+      Math.min(sFirst.clean.length, cFirst.clean.length) >= 5,
+    );
+
+    // Require at least 2 close/matching name parts whenever both names have 2+ tokens,
+    // UNLESS it is a whole-name match or a distinctive first-name spelling/phonetic variant.
+    // This prevents false warnings from sharing only a surname (e.g. "ALFONCE OKOTH" vs "JAMES OKOTH").
     const requiredTokenHits = Math.min(selectedTokens.length, candTokens.length) >= 2 ? 2 : 1;
-    if (!wholeNameMatch && tokenHitCount < requiredTokenHits) {
+    if (!wholeNameMatch && tokenHitCount < requiredTokenHits && !isFirstNameVariantMatch) {
       continue;
     }
 
@@ -246,6 +259,9 @@ export function findSimilarClientPartners(
       if (!wholeNameMatch) {
         reason = `Close match on ${tokenHitCount} names (${Array.from(matchedTokens).slice(0, 2).join(', ')})`;
       }
+    } else if (isFirstNameVariantMatch && !wholeNameMatch && sFirst && cFirst) {
+      bestScore = Math.min(bestScore, 88);
+      reason = `Similar first name ("${sFirst.raw}" vs "${cFirst.raw}")`;
     }
 
     if (bestScore >= 70) {

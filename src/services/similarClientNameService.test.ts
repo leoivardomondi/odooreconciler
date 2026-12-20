@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { findSimilarClientPartners } from './similarClientNameService';
 
-test('findSimilarClientPartners requires at least 2 close name tokens for multi-word names (does not match on shared surname alone)', () => {
+test('findSimilarClientPartners requires 2+ close name tokens OR a first-name phonetic/spelling variant (never matches on surname alone)', () => {
   const catalog = [
     { partnerId: 1, name: 'ALFONCE OKOTH' },
     { partnerId: 2, name: 'ALPHONCE OKOTH' },
     { partnerId: 3, name: 'ALPHONSE OKOT' },
+    { partnerId: 10, name: 'ALPHONCE OTIENO' },
     { partnerId: 4, name: '[STAFF ONBOARDING] Michael Ochieng Okoth' },
     { partnerId: 5, name: 'JAMES OKOTH' },
     { partnerId: 6, name: 'Michael Ochieng Okoth' },
@@ -18,7 +19,7 @@ test('findSimilarClientPartners requires at least 2 close name tokens for multi-
   const matches = findSimilarClientPartners({ partnerId: 1, name: 'ALFONCE OKOTH' }, catalog);
   const matchedNames = matches.map((m) => m.name);
 
-  assert.deepEqual(matchedNames, ['ALPHONCE OKOTH', 'ALPHONSE OKOT']);
+  assert.deepEqual(matchedNames, ['ALPHONCE OKOTH', 'ALPHONSE OKOT', 'ALPHONCE OTIENO']);
 });
 
 test('findSimilarClientPartners still matches single-token names when phonetically or fuzzily close', () => {
