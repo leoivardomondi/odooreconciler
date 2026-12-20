@@ -156,12 +156,14 @@ function findSimilarClientPartners(selected, catalog, limit = 8) {
         const candTokens = tokenizeClientName(cand.name);
         const candFullPhonetic = normalizePhoneticToken(cand.name);
         let bestScore = 0;
+        let wholeNameMatch = false;
         const matchedTokens = new Set();
         let reason = '';
         // 1. Whole-name phonetic / fuzzy check
         if (selectedFullPhonetic.length >= 4 && candFullPhonetic.length >= 4) {
             if (selectedFullPhonetic === candFullPhonetic) {
                 bestScore = 100;
+                wholeNameMatch = true;
                 reason = 'Almost identical spelling / pronunciation';
             }
             else if (Math.abs(selectedFullPhonetic.length - candFullPhonetic.length) <= 2) {
@@ -169,33 +171,54 @@ function findSimilarClientPartners(selected, catalog, limit = 8) {
                 const maxFullDist = Math.min(selectedFullPhonetic.length, candFullPhonetic.length) >= 8 ? 2 : 1;
                 if (fullDist <= maxFullDist) {
                     bestScore = 95;
+                    wholeNameMatch = true;
                     reason = 'Very close full name spelling';
                 }
             }
         }
-        // 2. Token-by-token comparison (catches Alphonse Ochieng vs Alphonce Otieno, etc.)
+        // 2. Token-by-token comparison (distinct candidate tokens so one word cannot double-count)
         let tokenHitCount = 0;
+        const usedCandIndices = new Set();
         for (const sTok of selectedTokens) {
-            for (const cTok of candTokens) {
-                const res = areTokensSimilar(sTok, cTok);
-                if (res.matched) {
-                    tokenHitCount += 1;
-                    matchedTokens.add(cTok.raw);
-                    if (res.score > bestScore) {
-                        bestScore = res.score;
-                        reason =
-                            res.kind === 'exact'
-                                ? `Shares name "${cTok.raw}"`
-                                : res.kind === 'phonetic'
-                                    ? `Similar sounding name ("${sTok.raw}" vs "${cTok.raw}")`
-                                    : `Very similar spelling ("${sTok.raw}" vs "${cTok.raw}")`;
-                    }
-                    break;
+            let bestCandIdx = -1;
+            let bestRes = null;
+            for (let ci = 0; ci < candTokens.length; ci += 1) {
+                if (usedCandIndices.has(ci))
+                    continue;
+                const res = areTokensSimilar(sTok, candTokens[ci]);
+                if (res.matched && (!bestRes || res.score > bestRes.score)) {
+                    bestRes = res;
+                    bestCandIdx = ci;
+                }
+            }
+            if (bestRes && bestCandIdx >= 0) {
+                usedCandIndices.add(bestCandIdx);
+                const cTok = candTokens[bestCandIdx];
+                tokenHitCount += 1;
+                matchedTokens.add(cTok.raw);
+                if (bestRes.score > bestScore) {
+                    bestScore = bestRes.score;
+                    reason =
+                        bestRes.kind === 'exact'
+                            ? `Shares name "${cTok.raw}"`
+                            : bestRes.kind === 'phonetic'
+                                ? `Similar sounding name ("${sTok.raw}" vs "${cTok.raw}")`
+                                : `Very similar spelling ("${sTok.raw}" vs "${cTok.raw}")`;
                 }
             }
         }
+        // Require at least 2 close/matching name parts whenever both names have 2+ tokens
+        // so sharing a single common surname (e.g. "ALFONCE OKOTH" vs "JAMES OKOTH" / "MIKE OKOTH")
+        // does not trigger false warnings.
+        const requiredTokenHits = Math.min(selectedTokens.length, candTokens.length) >= 2 ? 2 : 1;
+        if (!wholeNameMatch && tokenHitCount < requiredTokenHits) {
+            continue;
+        }
         if (tokenHitCount >= 2) {
             bestScore = Math.min(100, bestScore + 10);
+            if (!wholeNameMatch) {
+                reason = `Close match on ${tokenHitCount} names (${Array.from(matchedTokens).slice(0, 2).join(', ')})`;
+            }
         }
         if (bestScore >= 70) {
             matches.push({
