@@ -424,7 +424,10 @@ export function doesSaleOrderLineRequireJobSummary(
 
   // Explicit physical goods/materials (rolls, glue, boards, hardware, blades/bits, etc.)
   // without "service" in the name are goods, not workshop services.
-  if (PHYSICAL_GOOD_MATERIAL_PATTERN.test(label) && !/\bservice\b/i.test(label)) {
+  if (
+    (PHYSICAL_GOOD_MATERIAL_PATTERN.test(label) || isBoardProductName(label)) &&
+    !/\bservice\b/i.test(label)
+  ) {
     return false;
   }
 

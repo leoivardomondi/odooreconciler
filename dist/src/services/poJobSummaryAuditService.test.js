@@ -371,6 +371,7 @@ const jobSummaryReminderService_1 = require("./jobSummaryReminderService");
         'Edge Band Rolls 1mm (Off White)',
         'PVC Edge Band 2mm Walnut',
         'Edge Banding Glue 25kg',
+        'Havard Cherry particle 18mm',
         'White Particle 18mm',
         'Light Grey MDF 18mm',
         'Soft Close Hinges',
