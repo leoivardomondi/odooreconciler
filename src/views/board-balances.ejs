@@ -721,7 +721,9 @@
                         <th>Board Product</th>
                         <th class="num">Came In</th>
                         <th class="num">Used</th>
+                        <th class="num">Out / Transferred</th>
                         <th class="num">Balance</th>
+                        <th>Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -730,8 +732,25 @@
                           <td><%= p.productName %></td>
                           <td class="num"><%= p.boardsIn %></td>
                           <td class="num"><%= p.boardsUsed %></td>
+                          <td class="num"><%= p.boardsTransferredOut || 0 %></td>
                           <td class="num <%= p.balance > 0 ? 'text-green' : (p.balance < 0 ? 'text-red' : '') %>">
                             <%= p.balance > 0 ? '+' + p.balance : p.balance %>
+                          </td>
+                          <td>
+                            <% if (p.balance > 0) { %>
+                              <button type="button" class="btn-outline btn-transfer-balance"
+                                style="padding:4px 10px;font-size:0.76rem;border-color:#714b67;color:#714b67;"
+                                data-partner-id="<%= client.partnerId || 0 %>"
+                                data-client-name="<%= client.clientName %>"
+                                data-sales-order=""
+                                data-product-id="<%= p.productId || 0 %>"
+                                data-product-name="<%= p.productName %>"
+                                data-max-qty="<%= p.balance %>">
+                                ⇄ Transfer / Deliver
+                              </button>
+                            <% } else { %>
+                              <span class="muted">—</span>
+                            <% } %>
                           </td>
                         </tr>
                       <% }) %>
@@ -741,9 +760,9 @@
               </div>
 
               <div class="detail-block">
-                <h2 class="section-title">Sales Order Source History (Boards Used)</h2>
-                <% if (!client.salesOrderHistory.length) { %>
-                  <div class="muted">No Sales Order / Manufacturing Order board usage recorded for this client yet.</div>
+                <h2 class="section-title">Sales Order Board Audit (Logged In vs Used vs Balance)</h2>
+                <% if (!client.salesOrderAudit || !client.salesOrderAudit.length) { %>
+                  <div class="muted">No Sales Order / Manufacturing Order board audit records for this client yet.</div>
                 <% } else { %>
                   <div class="table-wrap">
                     <table>
@@ -752,26 +771,47 @@
                           <th>Sales Order</th>
                           <th>MO #</th>
                           <th>Board Product</th>
-                          <th class="num">Used</th>
-                          <th class="num">Needed</th>
+                          <th class="num">Logged In</th>
+                          <th class="num">Used (Actual)</th>
+                          <th class="num">Out / Transferred</th>
+                          <th class="num">Balance</th>
                           <th>Status</th>
-                          <th>Date</th>
+                          <th>Action</th>
                         </tr>
                       </thead>
                       <tbody>
-                        <% client.salesOrderHistory.forEach((h) => { %>
+                        <% client.salesOrderAudit.forEach((row) => { %>
                           <tr>
-                            <td><span class="so-chip"><%= h.salesOrder %></span></td>
-                            <td><%= h.moName %></td>
-                            <td><%= h.productName %></td>
-                            <td class="num"><%= h.qtyUsed %></td>
-                            <td class="num"><%= h.qtyNeeded %></td>
+                            <td><span class="so-chip"><%= row.salesOrder %></span></td>
+                            <td><%= row.moNames.length ? row.moNames.join(', ') : '—' %></td>
+                            <td><%= row.productName %></td>
+                            <td class="num text-green"><%= row.boardsLoggedIn %></td>
+                            <td class="num"><%= row.boardsUsedActual %></td>
+                            <td class="num"><%= row.boardsTransferredOut || 0 %></td>
+                            <td class="num <%= row.balance > 0 ? 'text-green' : (row.balance < 0 ? 'text-red' : '') %>" style="font-weight:700;">
+                              <%= row.balance > 0 ? '+' + row.balance : row.balance %>
+                            </td>
                             <td>
-                              <span class="badge <%= h.status === 'closed' ? 'badge-closed' : (h.status === 'loaded' ? 'badge-loaded' : 'badge-progress') %>">
-                                <%= h.statusLabel %>
+                              <span class="badge <%= row.status === 'closed' ? 'badge-closed' : (row.status === 'loaded' ? 'badge-loaded' : 'badge-progress') %>">
+                                <%= row.hasClosedAudit ? '✓ Closed' : row.statusLabel %>
                               </span>
                             </td>
-                            <td><%= h.date || '—' %></td>
+                            <td>
+                              <% if (row.balance > 0) { %>
+                                <button type="button" class="btn-outline btn-transfer-balance"
+                                  style="padding:4px 10px;font-size:0.76rem;border-color:#714b67;color:#714b67;"
+                                  data-partner-id="<%= client.partnerId || 0 %>"
+                                  data-client-name="<%= client.clientName %>"
+                                  data-sales-order="<%= row.salesOrder %>"
+                                  data-product-id="<%= row.productId || 0 %>"
+                                  data-product-name="<%= row.productName %>"
+                                  data-max-qty="<%= row.balance %>">
+                                  ⇄ Transfer
+                                </button>
+                              <% } else { %>
+                                <span class="muted">—</span>
+                              <% } %>
+                            </td>
                           </tr>
                         <% }) %>
                       </tbody>
@@ -779,6 +819,58 @@
                   </div>
                 <% } %>
               </div>
+
+              <% if (client.transferHistory && client.transferHistory.length) { %>
+              <div class="detail-block">
+                <h2 class="section-title">Balance Transfers &amp; Deliveries Out</h2>
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Type</th>
+                        <th>Board Product</th>
+                        <th class="num">Qty</th>
+                        <th>From / To</th>
+                        <th>SO Ref</th>
+                        <th>By / Notes</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <% client.transferHistory.forEach((tr) => { %>
+                        <tr>
+                          <td><%= tr.date || '—' %></td>
+                          <td>
+                            <% if (tr.transferType === 'deliver_out') { %>
+                              <span class="badge" style="background:#dbeafe;color:#1d4ed8;">🚚 Delivered Out</span>
+                            <% } else if (tr.direction === 'out') { %>
+                              <span class="badge" style="background:#fef3c7;color:#b45309;">⇄ Transferred Out</span>
+                            <% } else { %>
+                              <span class="badge" style="background:#dcfce7;color:#15803d;">⇄ Transferred In</span>
+                            <% } %>
+                          </td>
+                          <td><%= tr.productName %></td>
+                          <td class="num <%= tr.direction === 'in' ? 'text-green' : 'text-red' %>" style="font-weight:700;">
+                            <%= tr.direction === 'in' ? '+' + tr.quantity : '-' + tr.quantity %>
+                          </td>
+                          <td>
+                            <% if (tr.transferType === 'deliver_out') { %>
+                              Delivered to client
+                            <% } else if (tr.direction === 'out') { %>
+                              To: <strong><%= tr.toClientName %></strong>
+                            <% } else { %>
+                              From: <strong><%= tr.fromClientName %></strong>
+                            <% } %>
+                          </td>
+                          <td><%= tr.fromSalesOrder || tr.toSalesOrder || '—' %></td>
+                          <td><%= tr.actorName %><% if (tr.notes) { %> · <span class="muted"><%= tr.notes %></span><% } %></td>
+                        </tr>
+                      <% }) %>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <% } %>
 
               <div class="detail-block">
                 <h2 class="section-title">Incoming Board Logs (Boards Came In)</h2>
@@ -829,8 +921,179 @@
     <% } %>
   </main>
 
+  <!-- Transfer / Deliver Out Balance Modal -->
+  <div id="balanceTransferModal" style="display:none;position:fixed;inset:0;z-index:100;background:rgba(15,23,42,0.52);align-items:center;justify-content:center;padding:16px;">
+    <div style="width:100%;max-width:460px;background:#fff;border-radius:16px;border:1px solid #e2e8f0;box-shadow:0 20px 44px rgba(15,23,42,0.18);overflow:hidden;">
+      <div style="padding:14px 18px;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;background:#f8fafc;">
+        <strong style="font-size:1rem;color:#0f172a;">⇄ Transfer or Deliver Board Balance</strong>
+        <button type="button" id="btCloseBtn" style="border:none;background:none;font-size:1.25rem;cursor:pointer;color:#64748b;">&times;</button>
+      </div>
+      <form id="balanceTransferForm" style="padding:18px;">
+        <div id="btErrorBox" class="pin-alert" style="display:none;"></div>
+        <div style="font-size:0.84rem;color:#475569;margin-bottom:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;">
+          <div>Client: <strong id="btFromClientLabel"></strong> <span id="btFromSoLabel" style="color:#714b67;font-weight:600;"></span></div>
+          <div>Board: <strong id="btProductLabel"></strong></div>
+          <div>Available Balance: <strong id="btMaxQtyLabel" class="text-green"></strong> sheet(s)</div>
+        </div>
+
+        <label style="display:block;font-size:0.82rem;font-weight:600;margin-bottom:6px;">Action</label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px;">
+          <label style="display:flex;align-items:center;gap:6px;padding:9px 10px;border:1px solid #cbd5e1;border-radius:10px;cursor:pointer;font-size:0.84rem;font-weight:600;">
+            <input type="radio" name="btTransferType" value="deliver_out" checked /> 🚚 Deliver Out
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;padding:9px 10px;border:1px solid #cbd5e1;border-radius:10px;cursor:pointer;font-size:0.84rem;font-weight:600;">
+            <input type="radio" name="btTransferType" value="client_transfer" /> ⇄ Another Client
+          </label>
+        </div>
+
+        <div style="margin-bottom:12px;">
+          <label for="btQtyInput" style="display:block;font-size:0.82rem;font-weight:600;margin-bottom:4px;">Quantity</label>
+          <input type="number" id="btQtyInput" min="0.5" step="any" required
+            style="width:100%;padding:9px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:0.94rem;font-weight:700;" />
+        </div>
+
+        <div id="btTargetClientWrap" style="display:none;margin-bottom:12px;">
+          <label for="btToClientSearch" style="display:block;font-size:0.82rem;font-weight:600;margin-bottom:4px;">Destination Client</label>
+          <input type="text" id="btToClientSearch" list="btCustomerDatalist" placeholder="Type client name..."
+            style="width:100%;padding:9px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:0.9rem;margin-bottom:8px;" />
+          <datalist id="btCustomerDatalist">
+            <% (typeof customers !== 'undefined' && Array.isArray(customers) ? customers : []).forEach((c) => { %>
+              <option value="<%= c.name %>" data-id="<%= c.id %>"></option>
+            <% }) %>
+          </datalist>
+          <label for="btToSoInput" style="display:block;font-size:0.82rem;font-weight:600;margin-bottom:4px;">Destination Sales Order (optional)</label>
+          <input type="text" id="btToSoInput" placeholder="e.g. S04260"
+            style="width:100%;padding:8px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:0.88rem;" />
+        </div>
+
+        <div style="margin-bottom:14px;">
+          <label for="btNotesInput" style="display:block;font-size:0.82rem;font-weight:600;margin-bottom:4px;">Notes / Vehicle Reg (optional)</label>
+          <input type="text" id="btNotesInput" placeholder="e.g. Collected by client driver / KDA 123A"
+            style="width:100%;padding:8px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:0.88rem;" />
+        </div>
+
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" id="btCancelBtn" class="btn-outline">Cancel</button>
+          <button type="submit" id="btSubmitBtn" class="btn-primary" style="width:auto;padding:9px 18px;font-size:0.88rem;">Confirm</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script>
     (function () {
+      const customerIdByName = new Map();
+      document.querySelectorAll('#btCustomerDatalist option').forEach((opt) => {
+        customerIdByName.set((opt.value || '').trim().toLowerCase(), Number(opt.getAttribute('data-id') || 0));
+      });
+
+      const btModal = document.getElementById('balanceTransferModal');
+      const btForm = document.getElementById('balanceTransferForm');
+      const btErrorBox = document.getElementById('btErrorBox');
+      const btQtyInput = document.getElementById('btQtyInput');
+      const btTargetWrap = document.getElementById('btTargetClientWrap');
+      const btToClientSearch = document.getElementById('btToClientSearch');
+      const btToSoInput = document.getElementById('btToSoInput');
+      const btNotesInput = document.getElementById('btNotesInput');
+      const btSubmitBtn = document.getElementById('btSubmitBtn');
+      let btContext = null;
+
+      function closeBtModal() {
+        if (btModal) btModal.style.display = 'none';
+        btContext = null;
+      }
+
+      document.getElementById('btCloseBtn')?.addEventListener('click', closeBtModal);
+      document.getElementById('btCancelBtn')?.addEventListener('click', closeBtModal);
+
+      document.querySelectorAll('input[name="btTransferType"]').forEach((radio) => {
+        radio.addEventListener('change', () => {
+          const isTransfer = radio.value === 'client_transfer' && radio.checked;
+          if (btTargetWrap) btTargetWrap.style.display = isTransfer ? 'block' : 'none';
+        });
+      });
+
+      document.addEventListener('click', (e) => {
+        const btn = e.target.closest('.btn-transfer-balance');
+        if (!btn) return;
+        e.stopPropagation();
+        btContext = {
+          fromPartnerId: Number(btn.getAttribute('data-partner-id') || 0),
+          fromClientName: btn.getAttribute('data-client-name') || '',
+          fromSalesOrder: btn.getAttribute('data-sales-order') || '',
+          productId: Number(btn.getAttribute('data-product-id') || 0),
+          productName: btn.getAttribute('data-product-name') || '',
+          maxQty: Number(btn.getAttribute('data-max-qty') || 0),
+        };
+        document.getElementById('btFromClientLabel').textContent = btContext.fromClientName;
+        document.getElementById('btFromSoLabel').textContent = btContext.fromSalesOrder ? '(' + btContext.fromSalesOrder + ')' : '';
+        document.getElementById('btProductLabel').textContent = btContext.productName;
+        document.getElementById('btMaxQtyLabel').textContent = String(btContext.maxQty);
+        btQtyInput.max = String(btContext.maxQty);
+        btQtyInput.value = String(btContext.maxQty);
+        btToClientSearch.value = '';
+        btToSoInput.value = '';
+        btNotesInput.value = '';
+        btErrorBox.style.display = 'none';
+        const deliverRadio = document.querySelector('input[name="btTransferType"][value="deliver_out"]');
+        if (deliverRadio) deliverRadio.checked = true;
+        if (btTargetWrap) btTargetWrap.style.display = 'none';
+        if (btModal) btModal.style.display = 'flex';
+      });
+
+      btForm?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!btContext) return;
+        const selectedRadio = document.querySelector('input[name="btTransferType"]:checked');
+        const transferType = selectedRadio ? selectedRadio.value : 'deliver_out';
+        const qty = Number(btQtyInput.value || 0);
+        if (!Number.isFinite(qty) || qty <= 0 || qty > btContext.maxQty) {
+          btErrorBox.textContent = 'Enter a quantity between 0.5 and ' + btContext.maxQty + '.';
+          btErrorBox.style.display = 'block';
+          return;
+        }
+        const toClientName = (btToClientSearch.value || '').trim();
+        if (transferType === 'client_transfer' && !toClientName) {
+          btErrorBox.textContent = 'Please enter or select a destination client.';
+          btErrorBox.style.display = 'block';
+          return;
+        }
+        const toPartnerId = customerIdByName.get(toClientName.toLowerCase()) || 0;
+
+        btErrorBox.style.display = 'none';
+        btSubmitBtn.disabled = true;
+        btSubmitBtn.textContent = 'Saving...';
+        try {
+          const res = await fetch('/board-balances/transfer', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify({
+              transferType,
+              fromPartnerId: btContext.fromPartnerId,
+              fromClientName: btContext.fromClientName,
+              fromSalesOrder: btContext.fromSalesOrder,
+              toPartnerId,
+              toClientName,
+              toSalesOrder: (btToSoInput.value || '').trim(),
+              productId: btContext.productId,
+              productName: btContext.productName,
+              quantity: qty,
+              notes: (btNotesInput.value || '').trim(),
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) {
+            throw new Error(data.message || 'Could not record transfer.');
+          }
+          window.location.reload();
+        } catch (err) {
+          btErrorBox.textContent = err.message || 'Failed to save transfer.';
+          btErrorBox.style.display = 'block';
+          btSubmitBtn.disabled = false;
+          btSubmitBtn.textContent = 'Confirm';
+        }
+      });
+
       const searchInput = document.getElementById('balanceSearchInput');
       const filterPills = Array.from(document.querySelectorAll('.filter-pill'));
       const cards = Array.from(document.querySelectorAll('.client-card'));

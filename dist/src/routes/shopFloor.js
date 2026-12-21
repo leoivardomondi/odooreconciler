@@ -65,6 +65,7 @@ const shopFloorReporting_1 = require("../utils/shopFloorReporting");
 const operatorPinVerificationService_1 = require("../services/operatorPinVerificationService");
 const similarClientNameService_1 = require("../services/similarClientNameService");
 const boardProductClassifier_2 = require("../services/boardProductClassifier");
+const clientBoardBalanceService_1 = require("../services/clientBoardBalanceService");
 const repositories_3 = require("../models/repositories");
 const shopFloorDeviceAuthService_1 = require("../services/shopFloorDeviceAuthService");
 const authService_1 = require("../services/authService");
@@ -3705,6 +3706,11 @@ async function handlePublicWorkOrderAction(req, res) {
                 }
                 else {
                     await client.advanceManufacturingOrder(moId, action, operatorId, stockCheck);
+                    if (action === 'finish') {
+                        await (0, clientBoardBalanceService_1.recordMoCloseBoardBalanceAudit)(client, moId, operatorName).catch((balErr) => {
+                            console.warn(`[PublicShopFloor] Board balance audit on MO ${moId} close warning:`, balErr);
+                        });
+                    }
                 }
                 await logOperatorMoChatterNote(client, moId, isResuming ? 'resume' : action, operatorName);
                 await optimisticallyUpdateSharedWorkOrderState(moId, targetState, operatorName);
@@ -4483,6 +4489,11 @@ async function handleAdvanceMo(req, res) {
                 const settings = await (0, repositories_1.getSettings)();
                 const client = new odooClient_1.OdooClient(settings.odoo);
                 const advanceResult = await client.advanceManufacturingOrder(moId, action, employeeId, stockCheck || undefined);
+                if (action === 'finish') {
+                    await (0, clientBoardBalanceService_1.recordMoCloseBoardBalanceAudit)(client, moId, actorName).catch((balErr) => {
+                        console.warn(`[ShopFloor] Board balance audit on MO ${moId} close warning:`, balErr);
+                    });
+                }
                 await logOperatorMoChatterNote(client, moId, isResuming ? 'resume' : action, actorName);
                 await optimisticallyUpdateSharedWorkOrderState(moId, targetState, actorName, viewedEmail);
                 const sharedMoEntry = exports.shopFloorCache.getEntry('shop-floor:shared-work-orders:v1');

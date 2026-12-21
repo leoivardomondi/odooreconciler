@@ -119,6 +119,7 @@ import { isExcludedFromBoardLogs, isExcludedFromOperators } from '../utils/shopF
 import { verifyEmployeeAttendancePin } from '../services/operatorPinVerificationService';
 import { findSimilarClientPartners } from '../services/similarClientNameService';
 import { computeBoardRecheckHints } from '../services/boardProductClassifier';
+import { recordMoCloseBoardBalanceAudit } from '../services/clientBoardBalanceService';
 import { getCustomerPartnerMirror } from '../models/repositories';
 import {
   authorizeShopFloorDevice,
@@ -4337,6 +4338,11 @@ export async function handlePublicWorkOrderAction(req: Request, res: Response) {
           await client.pauseManufacturingOrder(moId, { createBackorder: true, qtyProduced: 0 }, operatorId);
         } else {
           await client.advanceManufacturingOrder(moId, action, operatorId, stockCheck);
+          if (action === 'finish') {
+            await recordMoCloseBoardBalanceAudit(client, moId, operatorName).catch((balErr) => {
+              console.warn(`[PublicShopFloor] Board balance audit on MO ${moId} close warning:`, balErr);
+            });
+          }
         }
         await logOperatorMoChatterNote(client, moId, isResuming ? 'resume' : action, operatorName);
         await optimisticallyUpdateSharedWorkOrderState(moId, targetState, operatorName);
@@ -5174,6 +5180,11 @@ async function handleAdvanceMo(req: Request, res: Response) {
         const settings = await getSettings();
         const client = new OdooClient(settings.odoo);
         const advanceResult = await client.advanceManufacturingOrder(moId, action, employeeId, stockCheck || undefined);
+        if (action === 'finish') {
+          await recordMoCloseBoardBalanceAudit(client, moId, actorName).catch((balErr) => {
+            console.warn(`[ShopFloor] Board balance audit on MO ${moId} close warning:`, balErr);
+          });
+        }
         await logOperatorMoChatterNote(client, moId, isResuming ? 'resume' : action, actorName);
         await optimisticallyUpdateSharedWorkOrderState(moId, targetState, actorName, viewedEmail);
         const sharedMoEntry = shopFloorCache.getEntry('shop-floor:shared-work-orders:v1');

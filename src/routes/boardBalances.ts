@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import { Router, Request, Response } from 'express';
-import { getClientBoardBalanceReport } from '../services/clientBoardBalanceService';
+import {
+  createBoardBalanceTransfer,
+  getClientBoardBalanceReport,
+} from '../services/clientBoardBalanceService';
 import { verifyEmployeeAttendancePin } from '../services/operatorPinVerificationService';
+import { getCustomerPartnerMirror } from '../models/repositories';
 import { logEvent } from '../services/logService';
 import { env } from '../utils/env';
 
@@ -140,6 +144,7 @@ async function handleBoardBalancesPage(req: Request, res: Response) {
       unlocked: false,
       operator: null,
       report: null,
+      customers: [],
       errorMessage,
       initialSearch: typeof req.query.q === 'string' ? req.query.q.trim() : '',
     });
@@ -147,13 +152,22 @@ async function handleBoardBalancesPage(req: Request, res: Response) {
   }
 
   try {
-    const report = await getClientBoardBalanceReport();
+    const [report, mirrorCustomers] = await Promise.all([
+      getClientBoardBalanceReport(),
+      getCustomerPartnerMirror().catch(() => []),
+    ]);
+    const customers = (mirrorCustomers || [])
+      .map((c: any) => ({ id: Number(c.partner_id || c.id || 0), name: String(c.name || '').trim() }))
+      .filter((c) => c.id > 0 && c.name)
+      .sort((a, b) => a.name.localeCompare(b.name));
+
     res.render('board-balances', {
       pageTitle: 'Client Board Balances',
       appName: env.APP_NAME,
       unlocked: true,
       operator: pinSession,
       report,
+      customers,
       errorMessage,
       initialSearch: typeof req.query.q === 'string' ? req.query.q.trim() : '',
     });
@@ -258,6 +272,76 @@ async function handleBoardBalancesData(req: Request, res: Response) {
   }
 }
 
+async function handleBoardBalanceTransfer(req: Request, res: Response) {
+  res.setHeader('Cache-Control', 'no-store');
+  const pinSession = readBoardBalancePinSession(req);
+  if (!pinSession) {
+    res.status(401).json({
+      ok: false,
+      code: 'pin_required',
+      message: 'Please unlock with your user PIN before transferring or delivering board balances.',
+    });
+    return;
+  }
+
+  try {
+    const rawType = String(req.body?.transferType || '').trim();
+    const transferType: 'deliver_out' | 'client_transfer' =
+      rawType === 'client_transfer' ? 'client_transfer' : 'deliver_out';
+    const quantity = Number(req.body?.quantity || 0);
+    const fromPartnerId = Number(req.body?.fromPartnerId || 0);
+    const fromClientName = String(req.body?.fromClientName || '').trim();
+    const fromSalesOrder = String(req.body?.fromSalesOrder || '').trim();
+    const toPartnerId = Number(req.body?.toPartnerId || 0);
+    const toClientName = String(req.body?.toClientName || '').trim();
+    const toSalesOrder = String(req.body?.toSalesOrder || '').trim();
+    const productId = Number(req.body?.productId || 0);
+    const productName = String(req.body?.productName || '').trim();
+    const notes = String(req.body?.notes || '').trim();
+
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      res.status(400).json({ ok: false, message: 'Enter a valid quantity greater than 0.' });
+      return;
+    }
+    if (!fromClientName || !productName) {
+      res.status(400).json({ ok: false, message: 'Source client and board product are required.' });
+      return;
+    }
+    if (transferType === 'client_transfer' && !toClientName) {
+      res.status(400).json({ ok: false, message: 'Please select a destination client to transfer to.' });
+      return;
+    }
+
+    const transfer = await createBoardBalanceTransfer({
+      transferType,
+      fromPartnerId,
+      fromClientName,
+      fromSalesOrder,
+      toPartnerId,
+      toClientName,
+      toSalesOrder,
+      productId,
+      productName,
+      quantity,
+      notes,
+      actorName: pinSession.operatorName,
+    });
+
+    res.json({
+      ok: true,
+      transfer,
+      message: transferType === 'client_transfer'
+        ? `Transferred ${quantity} × ${productName} from ${fromClientName} to ${toClientName}.`
+        : `Recorded delivery out of ${quantity} × ${productName} for ${fromClientName}.`,
+    });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      message: err instanceof Error ? err.message : 'Failed to record board balance transfer.',
+    });
+  }
+}
+
 router.get('/board-balances', handleBoardBalancesPage);
 router.get('/public/board-balances', handleBoardBalancesPage);
 router.get('/shop-floor/board-balances', handleBoardBalancesPage);
@@ -270,5 +354,8 @@ router.post('/public/board-balances/lock', handleLockBoardBalances);
 
 router.get('/board-balances/data', handleBoardBalancesData);
 router.get('/public/board-balances/data', handleBoardBalancesData);
+
+router.post('/board-balances/transfer', handleBoardBalanceTransfer);
+router.post('/public/board-balances/transfer', handleBoardBalanceTransfer);
 
 export default router;

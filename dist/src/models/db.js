@@ -672,6 +672,48 @@ async function ensureSqliteDatabase(config) {
     CREATE INDEX IF NOT EXISTS idx_shop_floor_validation_jobs_picking
       ON shop_floor_validation_jobs(picking_id, job_type);
 
+    CREATE TABLE IF NOT EXISTS mo_board_balance_logs (
+      id TEXT PRIMARY KEY,
+      mo_id INTEGER NOT NULL,
+      mo_name TEXT NOT NULL,
+      sales_order TEXT NOT NULL DEFAULT '',
+      partner_id INTEGER NOT NULL DEFAULT 0,
+      client_name TEXT NOT NULL DEFAULT '',
+      product_id INTEGER NOT NULL DEFAULT 0,
+      product_name TEXT NOT NULL,
+      boards_in REAL NOT NULL DEFAULT 0,
+      boards_used REAL NOT NULL DEFAULT 0,
+      boards_balance REAL NOT NULL DEFAULT 0,
+      closed_by TEXT NOT NULL DEFAULT '',
+      closed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_mo_board_balance_logs_partner
+      ON mo_board_balance_logs(partner_id, sales_order);
+
+    CREATE TABLE IF NOT EXISTS board_balance_transfers (
+      id TEXT PRIMARY KEY,
+      transfer_type TEXT NOT NULL,
+      from_partner_id INTEGER NOT NULL DEFAULT 0,
+      from_client_name TEXT NOT NULL,
+      from_sales_order TEXT NOT NULL DEFAULT '',
+      to_partner_id INTEGER NOT NULL DEFAULT 0,
+      to_client_name TEXT NOT NULL DEFAULT '',
+      to_sales_order TEXT NOT NULL DEFAULT '',
+      product_id INTEGER NOT NULL DEFAULT 0,
+      product_name TEXT NOT NULL,
+      quantity REAL NOT NULL,
+      notes TEXT,
+      actor_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_board_balance_transfers_from
+      ON board_balance_transfers(from_partner_id, created_at);
+
+    CREATE INDEX IF NOT EXISTS idx_board_balance_transfers_to
+      ON board_balance_transfers(to_partner_id, created_at);
+
     CREATE TABLE IF NOT EXISTS mpesa_category_training_rules (
       id TEXT PRIMARY KEY,
       match_scope TEXT NOT NULL DEFAULT 'any',
@@ -1729,6 +1771,45 @@ async function ensureMysqlDatabase(config) {
       completed_at DATETIME NULL,
       KEY idx_shop_floor_val_jobs_status (status, created_at),
       KEY idx_shop_floor_val_jobs_picking (picking_id, job_type)
+    )
+  `);
+    await query('create mo board balance logs table', `
+    CREATE TABLE IF NOT EXISTS mo_board_balance_logs (
+      id VARCHAR(64) PRIMARY KEY,
+      mo_id INT NOT NULL,
+      mo_name VARCHAR(128) NOT NULL,
+      sales_order VARCHAR(128) NOT NULL DEFAULT '',
+      partner_id INT NOT NULL DEFAULT 0,
+      client_name VARCHAR(255) NOT NULL DEFAULT '',
+      product_id INT NOT NULL DEFAULT 0,
+      product_name VARCHAR(255) NOT NULL,
+      boards_in DOUBLE NOT NULL DEFAULT 0,
+      boards_used DOUBLE NOT NULL DEFAULT 0,
+      boards_balance DOUBLE NOT NULL DEFAULT 0,
+      closed_by VARCHAR(255) NOT NULL DEFAULT '',
+      closed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_mo_board_balance_partner (partner_id, sales_order),
+      KEY idx_mo_board_balance_mo (mo_id)
+    )
+  `);
+    await query('create board balance transfers table', `
+    CREATE TABLE IF NOT EXISTS board_balance_transfers (
+      id VARCHAR(64) PRIMARY KEY,
+      transfer_type VARCHAR(32) NOT NULL,
+      from_partner_id INT NOT NULL DEFAULT 0,
+      from_client_name VARCHAR(255) NOT NULL,
+      from_sales_order VARCHAR(128) NOT NULL DEFAULT '',
+      to_partner_id INT NOT NULL DEFAULT 0,
+      to_client_name VARCHAR(255) NOT NULL DEFAULT '',
+      to_sales_order VARCHAR(128) NOT NULL DEFAULT '',
+      product_id INT NOT NULL DEFAULT 0,
+      product_name VARCHAR(255) NOT NULL,
+      quantity DOUBLE NOT NULL,
+      notes TEXT NULL,
+      actor_name VARCHAR(255) NOT NULL DEFAULT '',
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_board_balance_transfers_from (from_partner_id, created_at),
+      KEY idx_board_balance_transfers_to (to_partner_id, created_at)
     )
   `);
     await ensureColumn('history', 'computed_signature', 'TEXT NULL');
