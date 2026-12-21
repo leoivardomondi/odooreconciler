@@ -1454,7 +1454,7 @@
                                 <div>
                                   <div class="d-flex flex-wrap align-items-center gap-2">
                                     <strong class="text-dark" style="font-size:0.95rem;">
-                                      <%= item.quantity %> × <%= item.product_name %>
+                                      <span data-board-log-qty="<%= item.id %>"><%= item.quantity %></span> × <%= item.product_name %>
                                     </strong>
                                     <% if (isPendingClient) { %>
                                       <span class="badge text-dark border border-warning shadow-sm"
@@ -1612,6 +1612,9 @@
                                           <form method="post"
                                             action="/shop-floor/board-intake/<%= encodeURIComponent(item.id) %>/revert"
                                             class="board-revert-form" data-intake-id="<%= item.id %>"
+                                            data-qty="<%= Math.round(Number(item.quantity || 0)) %>"
+                                            data-product="<%= item.product_name || '' %>"
+                                            data-client="<%= item.customer_name || '' %>"
                                             data-no-loading="true">
                                             <input type="hidden" name="_csrf" value="<%= csrfToken || '' %>">
                                             <input type="hidden" name="boardLogPage" value="<%= boardLogPage || 1 %>">
@@ -1720,6 +1723,35 @@
                     </div>
                   </div>
                 </div>
+
+    <!-- Partial / Full Board Revert Quantity Modal -->
+    <div id="boardRevertModal" class="d-none" style="position:fixed;inset:0;z-index:2050;background:rgba(15,23,42,0.52);display:flex;align-items:center;justify-content:center;padding:16px;">
+      <div class="bg-white rounded-4 shadow-lg border" style="width:100%;max-width:420px;overflow:hidden;">
+        <div class="px-4 py-3 border-bottom d-flex align-items-center justify-content-between" style="background:#fef2f2;">
+          <strong class="text-danger" style="font-size:1rem;">Revert Board Quantity</strong>
+          <button type="button" id="boardRevertModalClose" class="btn-close btn-sm" aria-label="Close"></button>
+        </div>
+        <div class="p-4">
+          <div class="small text-muted mb-1" id="boardRevertModalClient"></div>
+          <div class="fw-bold text-dark mb-2" id="boardRevertModalProduct" style="font-size:0.98rem;"></div>
+          <div class="small mb-3 px-2.5 py-2 rounded-3 bg-light border">
+            Currently logged: <strong id="boardRevertModalLoggedQty">0</strong> sheet(s)
+          </div>
+          <label for="boardRevertQtyInput" class="form-label fw-semibold small mb-1">Quantity to revert</label>
+          <div class="input-group mb-2">
+            <input type="number" id="boardRevertQtyInput" class="form-control fw-bold" min="1" step="1" inputmode="numeric">
+            <button type="button" id="boardRevertOneBtn" class="btn btn-outline-secondary btn-sm">Revert 1</button>
+            <button type="button" id="boardRevertAllBtn" class="btn btn-outline-danger btn-sm">All</button>
+          </div>
+          <div id="boardRevertPreview" class="small fw-semibold mb-2"></div>
+          <div id="boardRevertError" class="small text-danger d-none mb-2"></div>
+          <div class="d-flex justify-content-end gap-2 mt-3">
+            <button type="button" id="boardRevertCancelBtn" class="btn btn-sm btn-outline-secondary rounded-pill px-3">Cancel</button>
+            <button type="button" id="boardRevertConfirmBtn" class="btn btn-sm btn-danger rounded-pill px-3 fw-semibold">Confirm Revert</button>
+          </div>
+        </div>
+      </div>
+    </div>
     </main>
 
     <script>
@@ -3310,21 +3342,38 @@
                     if (retryForm) retryForm.remove();
                     pendingLogIds.delete(String(entry.id));
 
-                    // If this item was logged in the current session without a revert button, dynamically attach one
+                    // If this item was logged in the current session without a revert button, dynamically attach one;
+                    // if it already had a revert form (e.g. after a partial revert), re-enable it with the updated quantity.
                     var logContainer = badge.closest('.d-flex.align-items-center.gap-2');
                     var existingRevert = logContainer ? logContainer.querySelector('.board-revert-form') : null;
+                    if (entry.quantity != null) {
+                      var qtySpan = document.querySelector('[data-board-log-qty="' + entry.id + '"]');
+                      if (qtySpan) qtySpan.textContent = String(entry.quantity);
+                    }
                     if (logContainer && !existingRevert) {
                       var rf = document.createElement('form');
                       rf.method = 'post';
                       rf.action = '/shop-floor/board-intake/' + encodeURIComponent(entry.id) + '/revert';
                       rf.className = 'board-revert-form';
                       rf.setAttribute('data-intake-id', entry.id);
+                      rf.setAttribute('data-qty', String(Math.round(Number(entry.quantity || 0))));
+                      rf.setAttribute('data-product', entry.product_name || '');
+                      rf.setAttribute('data-client', entry.customer_name || '');
                       rf.setAttribute('data-no-loading', 'true');
                       var csrfInput = document.querySelector('input[name="_csrf"]');
                       var csrfVal = csrfInput ? csrfInput.value : '';
                       rf.innerHTML = '<input type="hidden" name="_csrf" value="' + escapeHtml(csrfVal) + '">' +
                         '<button type="submit" class="btn btn-sm btn-outline-danger rounded-pill btn-revert">Revert</button>';
                       logContainer.appendChild(rf);
+                    } else if (existingRevert) {
+                      if (entry.quantity != null) {
+                        existingRevert.setAttribute('data-qty', String(Math.round(Number(entry.quantity || 0))));
+                      }
+                      var existingBtn = existingRevert.querySelector('.btn-revert');
+                      if (existingBtn && existingBtn.disabled) {
+                        existingBtn.disabled = false;
+                        existingBtn.textContent = 'Revert';
+                      }
                     }
 
                     // Also update any matching locked alert items to indicate completion
@@ -3451,7 +3500,97 @@
           }
           hydrateRecentBoardLogsOnLoad();
 
-          // Background Revert Form Handler (Non-blocking, zero screen blur)
+          // Helper: Prompt for partial or full revert quantity via #boardRevertModal
+          function promptBoardRevertQuantity(opts) {
+            return new Promise(function (resolve) {
+              var modal = document.getElementById('boardRevertModal');
+              var qtyInput = document.getElementById('boardRevertQtyInput');
+              var loggedEl = document.getElementById('boardRevertModalLoggedQty');
+              var clientEl = document.getElementById('boardRevertModalClient');
+              var prodEl = document.getElementById('boardRevertModalProduct');
+              var previewEl = document.getElementById('boardRevertPreview');
+              var errorEl = document.getElementById('boardRevertError');
+              var oneBtn = document.getElementById('boardRevertOneBtn');
+              var allBtn = document.getElementById('boardRevertAllBtn');
+              var cancelBtn = document.getElementById('boardRevertCancelBtn');
+              var closeBtn = document.getElementById('boardRevertModalClose');
+              var confirmBtn = document.getElementById('boardRevertConfirmBtn');
+              var maxQty = Math.max(1, Math.round(Number(opts.maxQty || 1)));
+
+              if (!modal || !qtyInput) {
+                resolve(maxQty);
+                return;
+              }
+
+              clientEl.textContent = opts.clientName || '';
+              prodEl.textContent = opts.productName || 'Board';
+              loggedEl.textContent = String(maxQty);
+              qtyInput.min = '1';
+              qtyInput.max = String(maxQty);
+              qtyInput.value = String(maxQty);
+              if (oneBtn) oneBtn.classList.toggle('d-none', maxQty <= 1);
+              if (allBtn) allBtn.textContent = 'All (' + maxQty + ')';
+
+              function updatePreview() {
+                var val = Number(qtyInput.value);
+                if (!Number.isInteger(val) || val < 1 || val > maxQty) {
+                  errorEl.textContent = 'Enter a whole number between 1 and ' + maxQty + '.';
+                  errorEl.classList.remove('d-none');
+                  previewEl.textContent = '';
+                  confirmBtn.disabled = true;
+                  return;
+                }
+                errorEl.classList.add('d-none');
+                confirmBtn.disabled = false;
+                var rem = maxQty - val;
+                if (rem === 0) {
+                  previewEl.className = 'small fw-semibold text-danger mb-2';
+                  previewEl.textContent = 'Full revert — all ' + maxQty + ' sheet(s) will be removed from stock.';
+                } else {
+                  previewEl.className = 'small fw-semibold text-warning-emphasis mb-2';
+                  previewEl.textContent = 'Partial revert — deducting ' + val + ', remaining logged: ' + rem + ' sheet(s).';
+                }
+              }
+
+              function cleanup(result) {
+                modal.classList.add('d-none');
+                qtyInput.removeEventListener('input', updatePreview);
+                qtyInput.removeEventListener('keydown', onKeyDown);
+                if (oneBtn) oneBtn.removeEventListener('click', onOne);
+                if (allBtn) allBtn.removeEventListener('click', onAll);
+                cancelBtn.removeEventListener('click', onCancel);
+                closeBtn.removeEventListener('click', onCancel);
+                confirmBtn.removeEventListener('click', onConfirm);
+                resolve(result);
+              }
+              function onOne() { qtyInput.value = '1'; updatePreview(); qtyInput.focus(); }
+              function onAll() { qtyInput.value = String(maxQty); updatePreview(); qtyInput.focus(); }
+              function onCancel() { cleanup(null); }
+              function onConfirm() {
+                var val = Number(qtyInput.value);
+                if (!Number.isInteger(val) || val < 1 || val > maxQty) return;
+                cleanup(val);
+              }
+              function onKeyDown(ev) {
+                if (ev.key === 'Enter') { ev.preventDefault(); onConfirm(); }
+                if (ev.key === 'Escape') { ev.preventDefault(); onCancel(); }
+              }
+
+              qtyInput.addEventListener('input', updatePreview);
+              qtyInput.addEventListener('keydown', onKeyDown);
+              if (oneBtn) oneBtn.addEventListener('click', onOne);
+              if (allBtn) allBtn.addEventListener('click', onAll);
+              cancelBtn.addEventListener('click', onCancel);
+              closeBtn.addEventListener('click', onCancel);
+              confirmBtn.addEventListener('click', onConfirm);
+
+              updatePreview();
+              modal.classList.remove('d-none');
+              setTimeout(function () { qtyInput.focus(); qtyInput.select(); }, 30);
+            });
+          }
+
+          // Background Revert Form Handler (Non-blocking, zero screen blur, supports partial or full quantity)
           document.addEventListener('submit', async function (e) {
             var form = e.target.closest('.board-revert-form');
             if (!form) return;
@@ -3461,14 +3600,14 @@
               hideAppLoading();
             }
 
-            var confirmed = typeof window.appConfirm === 'function'
-              ? await window.appConfirm('Revert this board intake in Odoo? This will remove the logged quantity from stock.', {
-                  title: 'Revert Board Intake',
-                  confirmText: 'Revert Intake',
-                  variant: 'danger'
-                })
-              : true;
-            if (!confirmed) {
+            var id = form.getAttribute('data-intake-id');
+            var maxQty = Math.max(1, Math.round(Number(form.getAttribute('data-qty') || 1)));
+            var revertQty = await promptBoardRevertQuantity({
+              maxQty: maxQty,
+              productName: form.getAttribute('data-product') || '',
+              clientName: form.getAttribute('data-client') || '',
+            });
+            if (!revertQty) {
               if (typeof hideAppLoading === 'function') {
                 hideAppLoading();
               }
@@ -3479,7 +3618,7 @@
               startTopProgress();
             }
 
-            var id = form.getAttribute('data-intake-id');
+            var isPartial = revertQty < maxQty;
             var btn = form.querySelector('.btn-revert') || form.querySelector('button[type="submit"]');
             if (btn) {
               btn.disabled = true;
@@ -3489,13 +3628,16 @@
             var badge = document.querySelector('[data-board-log-status="' + id + '"]');
             if (badge) {
               badge.className = 'badge rounded-pill bg-warning-subtle text-warning-emphasis';
-              badge.textContent = 'Reverting in background...';
+              badge.textContent = isPartial
+                ? 'Reverting -' + revertQty + ' (leaving ' + (maxQty - revertQty) + ')...'
+                : 'Reverting in background...';
             }
             if (id) trackPendingBoardLog(id);
 
             try {
               var formData = new FormData(form);
               formData.append('ajax', 'true');
+              formData.append('revertQuantity', String(revertQty));
               var res = await fetch(form.getAttribute('action'), {
                 method: 'POST',
                 headers: {
@@ -3518,14 +3660,24 @@
                   badge.textContent = 'Sync failed';
                 }
               } else {
+                // Immediately reflect updated quantity in row for partial reverts
+                if (data.partial && data.remainingQty != null) {
+                  form.setAttribute('data-qty', String(data.remainingQty));
+                  var qtyEl = document.querySelector('[data-board-log-qty="' + id + '"]');
+                  if (qtyEl) qtyEl.textContent = String(data.remainingQty);
+                }
+
                 // Immediate banner feedback
                 var alertContainer = document.getElementById('intakeAlertContainer');
                 if (alertContainer && data.item) {
                   alertContainer.className = 'alert alert-info alert-dismissible fade show rounded-3 py-2.5 px-3 mb-3 d-flex align-items-center justify-content-between gap-3 shadow-sm';
+                  var partialNote = data.partial
+                    ? ' (<strong>' + escapeHtml(String(data.remainingQty)) + '</strong> remaining logged)'
+                    : '';
                   alertContainer.innerHTML =
                     '<div class="small">' +
-                    '<strong>✓ Revert initiated:</strong> ' + escapeHtml(data.item.quantity || '') + ' × ' + escapeHtml(data.item.product_name || 'boards') +
-                    ' for <strong>' + escapeHtml(data.item.customer_name || 'client') + '</strong>. Stock deduction and requirement restoration are updating in the background.' +
+                    '<strong>✓ ' + (data.partial ? 'Partial revert' : 'Revert') + ' initiated:</strong> -' + escapeHtml(data.item.quantity || '') + ' × ' + escapeHtml(data.item.product_name || 'boards') +
+                    partialNote + ' for <strong>' + escapeHtml(data.item.customer_name || 'client') + '</strong>. Stock deduction and requirement restoration are updating in the background.' +
                     '</div>' +
                     '<span class="badge bg-secondary text-white rounded-pill px-2 py-1 flex-shrink-0" style="font-size:0.75rem">Reverting</span>';
                 }

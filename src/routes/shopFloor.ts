@@ -37,6 +37,7 @@ import {
   getShopFloorValidationJobById,
   claimBoardIntakeRevert,
   finishBoardIntakeRevert,
+  finishBoardIntakePartialRevert,
   releaseBoardIntakeRevert,
   unmarkPendingShopFloorProcessesLoaded,
   getBoardIntakeQueueDateCounts,
@@ -5962,6 +5963,23 @@ router.post('/shop-floor/board-intake/:id/revert', async (req: Request, res: Res
   }
 
   const revertedBy = req.authUser.displayName || req.authUser.email || 'Operator';
+  const originalQty = Math.round(Number(entry.quantity || 0));
+  const rawRevertQty = req.body?.revertQuantity ?? req.body?.quantity;
+  const hasExplicitQty = rawRevertQty !== undefined && rawRevertQty !== null && String(rawRevertQty).trim() !== '';
+  const revertQty = hasExplicitQty ? Number(String(rawRevertQty).trim()) : originalQty;
+
+  if (!Number.isInteger(revertQty) || revertQty < 1 || revertQty > originalQty) {
+    const errMsg = `Please enter a whole number between 1 and ${originalQty} to revert.`;
+    if (isAjax) {
+      res.status(400).json({ ok: false, error: errMsg });
+      return;
+    }
+    res.status(400).redirect('/shop-floor/boards?error=' + encodeURIComponent(errMsg) + '&boardLogPage=' + encodeURIComponent(String(req.body.boardLogPage || '1')));
+    return;
+  }
+
+  const isPartialRevert = revertQty < originalQty;
+  const remainingQty = Math.max(0, originalQty - revertQty);
 
   // Mark the entry as 'reverting' immediately in MySQL (<5ms)
   const claimed = await claimBoardIntakeRevert(entryId);
@@ -5974,13 +5992,13 @@ router.post('/shop-floor/board-intake/:id/revert', async (req: Request, res: Res
     return;
   }
 
-  // Unmark pending processes immediately so it reappears instantly on /shop-floor/boards (<5ms)
+  // Unmark pending processes immediately so the reverted quantity reappears instantly on /shop-floor/boards (<5ms)
   const restoredRequirements = await unmarkPendingShopFloorProcessesLoaded({
     partnerId: Number(entry.partner_id || 0),
     productId: Number(entry.product_id || 0),
     customerName: entry.customer_name,
     productName: entry.product_name,
-    quantity: Number(entry.quantity || 0),
+    quantity: revertQty,
   }).catch(() => []);
 
   // Clear dashboard cache immediately
@@ -5997,10 +6015,14 @@ router.post('/shop-floor/board-intake/:id/revert', async (req: Request, res: Res
       const odooClient = new OdooClient(settings.odoo);
       const result = await odooClient.removeBoardsFromStock({
         productId: Number(entry.product_id),
-        quantity: Number(entry.quantity),
+        quantity: revertQty,
       });
-      await finishBoardIntakeRevert(entryId, revertedBy, result.newQty);
-      await recordExactStockQuantity(Number(entry.product_id), entry.product_name, result.newQty, -Number(entry.quantity));
+      if (isPartialRevert) {
+        await finishBoardIntakePartialRevert(entryId, remainingQty, result.newQty);
+      } else {
+        await finishBoardIntakeRevert(entryId, revertedBy, result.newQty);
+      }
+      await recordExactStockQuantity(Number(entry.product_id), entry.product_name, result.newQty, -revertQty);
       shopFloorCache.clearPrefix('shop-floor-dashboard:');
       void refreshStockMirror();
       void syncPendingProcessesFromOdoo(true).catch(() => null);
@@ -6017,18 +6039,30 @@ router.post('/shop-floor/board-intake/:id/revert', async (req: Request, res: Res
       const safeProductName = escapeHtml(entry.product_name);
       const safeRevertedBy = escapeHtml(revertedBy);
       const safeOriginalActor = escapeHtml(entry.actor_name || entry.actor_email || 'Operator');
-      const qtyNum = Number(entry.quantity);
 
-      const revertChatterHtml = [
-        `⚠️ <strong>BOARD INTAKE REVERTED (Operator Mobile App)</strong>`,
-        `• <strong>Client:</strong> ${safeCustomerName}`,
-        `• <strong>Board:</strong> ${safeProductName}`,
-        `• <strong>Quantity Reverted:</strong> -${qtyNum} sheet${qtyNum === 1 ? '' : 's'} (Remaining Odoo Stock: ${result.newQty})`,
-        `• <strong>Originally Logged By:</strong> ${safeOriginalActor}`,
-        `• <strong>Reverted By:</strong> ${safeRevertedBy}`,
-        `• <strong>Date:</strong> ${escapeHtml(reportDate)}`,
-        `<em>Summary: Physical board intake was reverted; stock has been automatically deducted back in Odoo.</em>`,
-      ].join('<br/>\n');
+      const revertChatterHtml = (isPartialRevert
+        ? [
+            `⚠️ <strong>BOARD INTAKE PARTIALLY REVERTED (Operator Mobile App)</strong>`,
+            `• <strong>Client:</strong> ${safeCustomerName}`,
+            `• <strong>Board:</strong> ${safeProductName}`,
+            `• <strong>Original Logged Quantity:</strong> ${originalQty} sheet${originalQty === 1 ? '' : 's'}`,
+            `• <strong>Quantity Reverted:</strong> -${revertQty} sheet${revertQty === 1 ? '' : 's'}`,
+            `• <strong>Remaining Logged Quantity:</strong> ${remainingQty} sheet${remainingQty === 1 ? '' : 's'} (Remaining Odoo Stock: ${result.newQty})`,
+            `• <strong>Originally Logged By:</strong> ${safeOriginalActor}`,
+            `• <strong>Adjusted By:</strong> ${safeRevertedBy}`,
+            `• <strong>Date:</strong> ${escapeHtml(reportDate)}`,
+            `<em>Summary: ${revertQty} sheet${revertQty === 1 ? '' : 's'} deducted back in Odoo; ${remainingQty} sheet${remainingQty === 1 ? '' : 's'} remain logged.</em>`,
+          ]
+        : [
+            `⚠️ <strong>BOARD INTAKE REVERTED (Operator Mobile App)</strong>`,
+            `• <strong>Client:</strong> ${safeCustomerName}`,
+            `• <strong>Board:</strong> ${safeProductName}`,
+            `• <strong>Quantity Reverted:</strong> -${revertQty} sheet${revertQty === 1 ? '' : 's'} (Remaining Odoo Stock: ${result.newQty})`,
+            `• <strong>Originally Logged By:</strong> ${safeOriginalActor}`,
+            `• <strong>Reverted By:</strong> ${safeRevertedBy}`,
+            `• <strong>Date:</strong> ${escapeHtml(reportDate)}`,
+            `<em>Summary: Physical board intake was reverted; stock has been automatically deducted back in Odoo.</em>`,
+          ]).join('<br/>\n');
 
       const matchingMOs = await odooClient.findMOsForBoardIntake({
         productId: Number(entry.product_id),
@@ -6069,34 +6103,59 @@ router.post('/shop-floor/board-intake/:id/revert', async (req: Request, res: Res
         : 'No (Client Supplied)';
       const purchaseSubjectTag = isPurchase ? ' [PURCHASE]' : ' [CLIENT SUPPLY]';
 
-      await sendMailWithConfig(settings.mail, {
-        to: toRecipients,
-        subject: `[REVERTED] ${subjectCustomerName} - Board Intake Cancelled${purchaseSubjectTag} - ${reportDate}`,
-        html: `<p style="color:#b91c1c;"><strong>⚠️ Board Intake Cancelled &amp; Reverted in Odoo</strong></p>` +
+      const emailSubject = isPartialRevert
+        ? `[PARTIAL REVERT] ${subjectCustomerName} - Board Intake Adjusted (-${revertQty}, Now ${remainingQty})${purchaseSubjectTag} - ${reportDate}`
+        : `[REVERTED] ${subjectCustomerName} - Board Intake Cancelled${purchaseSubjectTag} - ${reportDate}`;
+
+      const emailHtml = isPartialRevert
+        ? `<p style="color:#b45309;"><strong>⚠️ Board Intake Partially Reverted in Odoo</strong></p>` +
           `<p>` +
           `<strong>Client:</strong> ${safeCustomerName}<br>` +
           `<strong>Board:</strong> ${safeProductName}<br>` +
           `<strong>Purchase:</strong> ${purchaseLabel}<br>` +
-          `<strong>Quantity Reverted:</strong> -${qtyNum} sheets<br>` +
+          `<strong>Original Logged Quantity:</strong> ${originalQty} sheet${originalQty === 1 ? '' : 's'}<br>` +
+          `<strong>Quantity Reverted:</strong> -${revertQty} sheet${revertQty === 1 ? '' : 's'}<br>` +
+          `<strong>Remaining Logged Quantity:</strong> ${remainingQty} sheet${remainingQty === 1 ? '' : 's'}<br>` +
+          `<strong>Remaining Odoo Stock:</strong> ${result.newQty}<br>` +
+          `<strong>Originally Logged By:</strong> ${safeOriginalActor}<br>` +
+          `<strong>Adjusted By:</strong> ${safeRevertedBy}<br>` +
+          `<strong>Date:</strong> ${escapeHtml(reportDate)}<br>` +
+          `</p>` +
+          `<p style="font-size:0.9em;color:#475569;"><em>Comprehensive note: ${revertQty} sheet${revertQty === 1 ? '' : 's'} of ${safeProductName} were deducted from inventory; ${remainingQty} sheet${remainingQty === 1 ? '' : 's'} remain logged for this client.</em></p>` +
+          buttonHtml
+        : `<p style="color:#b91c1c;"><strong>⚠️ Board Intake Cancelled &amp; Reverted in Odoo</strong></p>` +
+          `<p>` +
+          `<strong>Client:</strong> ${safeCustomerName}<br>` +
+          `<strong>Board:</strong> ${safeProductName}<br>` +
+          `<strong>Purchase:</strong> ${purchaseLabel}<br>` +
+          `<strong>Quantity Reverted:</strong> -${revertQty} sheet${revertQty === 1 ? '' : 's'}<br>` +
           `<strong>Remaining Odoo Stock:</strong> ${result.newQty}<br>` +
           `<strong>Originally Logged By:</strong> ${safeOriginalActor}<br>` +
           `<strong>Reverted By:</strong> ${safeRevertedBy}<br>` +
           `<strong>Date:</strong> ${escapeHtml(reportDate)}<br>` +
           `</p>` +
-          `<p style="font-size:0.9em;color:#475569;"><em>Comprehensive note: The previous board entry was reverted. ${qtyNum} sheets of ${safeProductName} have been deducted from inventory and component reservation released.</em></p>` +
-          buttonHtml,
+          `<p style="font-size:0.9em;color:#475569;"><em>Comprehensive note: The previous board entry was reverted. ${revertQty} sheet${revertQty === 1 ? '' : 's'} of ${safeProductName} have been deducted from inventory and component reservation released.</em></p>` +
+          buttonHtml;
+
+      await sendMailWithConfig(settings.mail, {
+        to: toRecipients,
+        subject: emailSubject,
+        html: emailHtml,
       }).catch((mailError) => logEvent('error', `Board intake revert email to ${toRecipients} failed`, {
         customerName: entry.customer_name,
         productName: entry.product_name,
-        quantity: entry.quantity,
+        quantity: revertQty,
+        remainingQuantity: remainingQty,
         revertedBy,
         error: mailError instanceof Error ? mailError.message : String(mailError),
       }));
 
-      await logEvent('warn', 'Board intake reverted in Odoo (background)', {
+      await logEvent('warn', isPartialRevert ? 'Board intake partially reverted in Odoo (background)' : 'Board intake reverted in Odoo (background)', {
         boardIntakeId: entryId,
         productId: entry.product_id,
-        quantity: entry.quantity,
+        originalQuantity: originalQty,
+        revertedQuantity: revertQty,
+        remainingQuantity: remainingQty,
         revertedBy,
       }).catch(() => undefined);
     } catch (error) {
@@ -6113,8 +6172,14 @@ router.post('/shop-floor/board-intake/:id/revert', async (req: Request, res: Res
   if (isAjax) {
     res.json({
       ok: true,
+      partial: isPartialRevert,
+      revertedQty: revertQty,
+      remainingQty,
+      originalQty,
       status: 'reverting',
-      message: 'Board log revert initiated in the background.',
+      message: isPartialRevert
+        ? `Reverting ${revertQty} of ${originalQty} sheet${originalQty === 1 ? '' : 's'} (${remainingQty} remaining) in the background.`
+        : 'Board log revert initiated in the background.',
       restoredRequirements: restoredRequirements || [],
       item: {
         id: entryId,
@@ -6122,12 +6187,18 @@ router.post('/shop-floor/board-intake/:id/revert', async (req: Request, res: Res
         product_name: entry.product_name,
         partner_id: entry.partner_id,
         customer_name: entry.customer_name,
-        quantity: entry.quantity,
+        quantity: revertQty,
+        remaining_quantity: remainingQty,
+        original_quantity: originalQty,
       },
     });
     return;
   }
-  res.redirect('/shop-floor/boards?message=' + encodeURIComponent('Board log revert is processing in the background.') + '&boardLogPage=' + encodeURIComponent(String(req.body.boardLogPage || '1')));
+  res.redirect('/shop-floor/boards?message=' + encodeURIComponent(
+    isPartialRevert
+      ? `Reverting ${revertQty} of ${originalQty} sheets (${remainingQty} remaining) in the background.`
+      : 'Board log revert is processing in the background.',
+  ) + '&boardLogPage=' + encodeURIComponent(String(req.body.boardLogPage || '1')));
 });
 
 router.post('/shop-floor/board-intake/:id/match-client', async (req: Request, res: Response) => {

@@ -164,6 +164,7 @@ exports.getBoardIntakeQueueEntry = getBoardIntakeQueueEntry;
 exports.findActiveBoardIntakeLogsByPartnerOrProduct = findActiveBoardIntakeLogsByPartnerOrProduct;
 exports.claimBoardIntakeRevert = claimBoardIntakeRevert;
 exports.finishBoardIntakeRevert = finishBoardIntakeRevert;
+exports.finishBoardIntakePartialRevert = finishBoardIntakePartialRevert;
 exports.releaseBoardIntakeRevert = releaseBoardIntakeRevert;
 exports.claimBoardIntakeQueueEntry = claimBoardIntakeQueueEntry;
 exports.getDueBoardIntakeQueueEntries = getDueBoardIntakeQueueEntries;
@@ -4441,6 +4442,11 @@ async function finishBoardIntakeRevert(id, revertedBy, stockQuantity) {
             quantity: Number(entry.quantity || 0),
         }).catch(() => []);
     }
+}
+async function finishBoardIntakePartialRevert(id, remainingQuantity, stockQuantity) {
+    await (0, db_1.execute)(`UPDATE board_intake_queue
+    SET status = 'synced', quantity = ?, odoo_stock_quantity = ?, error_message = NULL, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND status = 'reverting'`, [remainingQuantity, stockQuantity, id]);
 }
 async function releaseBoardIntakeRevert(id, errorMessage) {
     await (0, db_1.execute)(`UPDATE board_intake_queue

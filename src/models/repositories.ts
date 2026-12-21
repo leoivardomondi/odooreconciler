@@ -5964,6 +5964,16 @@ export async function finishBoardIntakeRevert(id: string, revertedBy: string, st
   }
 }
 
+export async function finishBoardIntakePartialRevert(
+  id: string,
+  remainingQuantity: number,
+  stockQuantity: number,
+) {
+  await execute(`UPDATE board_intake_queue
+    SET status = 'synced', quantity = ?, odoo_stock_quantity = ?, error_message = NULL, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND status = 'reverting'`, [remainingQuantity, stockQuantity, id]);
+}
+
 export async function releaseBoardIntakeRevert(id: string, errorMessage: string) {
   await execute(`UPDATE board_intake_queue
     SET status = 'synced', error_message = ?, updated_at = CURRENT_TIMESTAMP
