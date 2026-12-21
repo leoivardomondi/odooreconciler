@@ -481,6 +481,15 @@
                           <span class="text-muted small" style="font-size: 0.78rem;">Record boards brought in by a
                             client</span>
                         </div>
+                        <% if (typeof isShopFloorAdmin !== 'undefined' && isShopFloorAdmin) { %>
+                          <button type="button" id="openBoardCountVisibilityBtn"
+                            class="btn btn-sm btn-outline-secondary rounded-pill d-inline-flex align-items-center gap-1 fw-semibold"
+                            style="font-size:0.75rem;" data-no-loading="true"
+                            title="Choose which users can view required board counts">
+                            <span aria-hidden="true">👁</span>
+                            <span>Count Visibility</span>
+                          </button>
+                        <% } %>
                       </div>
 
                       <% if (stockAlerts && stockAlerts.length) { const pendingAlerts=stockAlerts.filter(a=>
@@ -640,11 +649,15 @@
                                                                                   <span
                                                                                     class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle rounded-pill"
                                                                                     style="font-size:0.68rem;">
-                                                                                    Partially logged
+                                                                                    <% if (typeof canViewRequiredBoardCount === 'undefined' || canViewRequiredBoardCount) { %>
+                                                                                      Logged <%= item.qtyReserved %>/<%= item.totalNeeded || (item.qtyReserved + item.qtyNeeded) %> · Need: <%= item.qtyNeeded %>
+                                                                                    <% } else { %>
+                                                                                      Partially logged
+                                                                                    <% } %>
                                                                                   </span>
                                                                                   <% } else { %>
                                                                                     <span
-                                                                                      class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill <%= item.isMoClosed ? 'border-danger text-danger fw-bold' : '' %>">Count required</span>
+                                                                                      class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill <%= item.isMoClosed ? 'border-danger text-danger fw-bold' : '' %>"><%= (typeof canViewRequiredBoardCount === 'undefined' || canViewRequiredBoardCount) ? ('Need: ' + item.qtyNeeded) : 'Count required' %></span>
                                                                                     <% } %>
                                                                               <% if (item.recheckHint) { %>
                                                                                 <span
@@ -1752,9 +1765,99 @@
         </div>
       </div>
     </div>
+    <% if (typeof isShopFloorAdmin !== 'undefined' && isShopFloorAdmin) { const _hiddenSet = new Set((hiddenBoardCountEmails || []).map((e) => String(e || '').toLowerCase())); %>
+    <!-- Admin Modal: Per-User Required Board Count Visibility -->
+    <div id="boardCountVisibilityModal" class="d-none" style="position:fixed;inset:0;z-index:2060;background:rgba(15,23,42,0.52);display:flex;align-items:center;justify-content:center;padding:16px;">
+      <div class="bg-white rounded-4 shadow-lg border" style="width:100%;max-width:500px;max-height:85vh;display:flex;flex-direction:column;overflow:hidden;">
+        <div class="px-4 py-3 border-bottom d-flex align-items-center justify-content-between" style="background:#f8fafc;">
+          <div>
+            <strong style="font-size:1rem;color:#0f172a;">Required Board Count Visibility</strong>
+            <div class="small text-muted" style="font-size:0.75rem;">Toggle ON to show required counts (Need: N), OFF to hide (Count required).</div>
+          </div>
+          <button type="button" id="boardCountVisibilityClose" class="btn-close btn-sm" aria-label="Close"></button>
+        </div>
+        <div class="p-3" style="overflow-y:auto;flex:1;">
+          <div class="vstack gap-2" id="boardCountVisibilityList">
+            <% (boardCountUsers || []).forEach((u) => { const canSee = !_hiddenSet.has(u.email); %>
+              <label class="d-flex align-items-center justify-content-between gap-2 px-3 py-2 rounded-3 border bg-light-subtle" style="cursor:pointer;">
+                <div style="min-width:0;">
+                  <div class="fw-semibold text-dark text-truncate" style="font-size:0.86rem;"><%= u.name %></div>
+                  <div class="small text-muted text-truncate" style="font-size:0.74rem;"><%= u.email %></div>
+                </div>
+                <div class="form-check form-switch m-0 flex-shrink-0 d-flex align-items-center gap-2">
+                  <span class="badge rounded-pill board-vis-pill <%= canSee ? 'bg-success-subtle text-success' : 'bg-warning-subtle text-warning-emphasis' %>" style="font-size:0.70rem;"><%= canSee ? 'Can view count' : 'Hidden' %></span>
+                  <input class="form-check-input board-vis-toggle" type="checkbox" role="switch" data-email="<%= u.email %>" <%= canSee ? 'checked' : '' %>>
+                </div>
+              </label>
+            <% }) %>
+          </div>
+        </div>
+        <div class="px-4 py-3 border-top bg-light d-flex justify-content-end gap-2">
+          <button type="button" id="boardCountVisibilityCancel" class="btn btn-sm btn-outline-secondary rounded-pill px-3">Cancel</button>
+          <button type="button" id="boardCountVisibilitySave" class="btn btn-sm btn-primary rounded-pill px-3 fw-semibold">Save Visibility</button>
+        </div>
+      </div>
+    </div>
+    <% } %>
     </main>
 
     <script>
+      var CAN_VIEW_REQUIRED_BOARD_COUNT = <%= (typeof canViewRequiredBoardCount === 'undefined' || canViewRequiredBoardCount) ? 'true' : 'false' %>;
+
+      (function () {
+        var openVisBtn = document.getElementById('openBoardCountVisibilityBtn');
+        var visModal = document.getElementById('boardCountVisibilityModal');
+        var closeVisBtn = document.getElementById('boardCountVisibilityClose');
+        var cancelVisBtn = document.getElementById('boardCountVisibilityCancel');
+        var saveVisBtn = document.getElementById('boardCountVisibilitySave');
+        if (openVisBtn && visModal) {
+          openVisBtn.addEventListener('click', function () { visModal.classList.remove('d-none'); });
+          if (closeVisBtn) closeVisBtn.addEventListener('click', function () { visModal.classList.add('d-none'); });
+          if (cancelVisBtn) cancelVisBtn.addEventListener('click', function () { visModal.classList.add('d-none'); });
+          visModal.querySelectorAll('.board-vis-toggle').forEach(function (cb) {
+            cb.addEventListener('change', function () {
+              var pill = cb.parentElement ? cb.parentElement.querySelector('.board-vis-pill') : null;
+              if (pill) {
+                pill.textContent = cb.checked ? 'Can view count' : 'Hidden';
+                pill.className = 'badge rounded-pill board-vis-pill ' + (cb.checked ? 'bg-success-subtle text-success' : 'bg-warning-subtle text-warning-emphasis');
+              }
+            });
+          });
+          if (saveVisBtn) {
+            saveVisBtn.addEventListener('click', async function () {
+              var origText = saveVisBtn.textContent;
+              saveVisBtn.disabled = true;
+              saveVisBtn.textContent = 'Saving...';
+              try {
+                var hiddenEmails = [];
+                visModal.querySelectorAll('.board-vis-toggle').forEach(function (cb) {
+                  if (!cb.checked && cb.getAttribute('data-email')) hiddenEmails.push(cb.getAttribute('data-email'));
+                });
+                var csrfInput = document.querySelector('input[name="_csrf"]');
+                var res = await fetch('/shop-floor/boards/required-count-visibility', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-Token': csrfInput ? csrfInput.value : '' },
+                  body: JSON.stringify({ _csrf: csrfInput ? csrfInput.value : '', hiddenEmails: hiddenEmails })
+                });
+                var data = await res.json().catch(function () { return {}; });
+                if (!res.ok || !data.ok) throw new Error(data.error || 'Could not save visibility settings.');
+                visModal.classList.add('d-none');
+                if (typeof window.appNotify === 'function') {
+                  window.appNotify('Required board count visibility updated.', { type: 'success', title: 'Saved' });
+                }
+                setTimeout(function () { window.location.reload(); }, 450);
+              } catch (err) {
+                if (typeof window.appNotify === 'function') {
+                  window.appNotify(err.message || 'Save failed.', { type: 'error', title: 'Error' });
+                }
+              } finally {
+                saveVisBtn.disabled = false;
+                saveVisBtn.textContent = origText;
+              }
+            });
+          }
+        }
+      })();
 
       (function () {
         var arrivalTimeInput = document.getElementById('arrivalTime');
@@ -3009,7 +3112,7 @@
                 <div class="d-flex justify-content-between align-items-center mb-1">
                   <span class="fw-bold text-dark" style="font-size: 0.8rem;">${req.moName}</span>
                   <span class="badge rounded-pill px-2 py-1" style="background-color: #e0e7ff; color: #4f46e5; font-size: 0.68rem; font-weight: 600;">
-                    Count required
+                    ${CAN_VIEW_REQUIRED_BOARD_COUNT ? ('Need: ' + req.qtyMissing) : 'Count required'}
                   </span>
                 </div>
                 <div class="text-muted small mb-1" style="font-size: 0.78rem;">
@@ -3722,7 +3825,9 @@
                       var badgesContainer = itemEl.querySelector('.action-badges-container');
                       if (badgesContainer) {
                         badgesContainer.innerHTML =
-                          '<span class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill fw-bold">Count required</span>';
+                          '<span class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill fw-bold">' +
+                          (CAN_VIEW_REQUIRED_BOARD_COUNT ? ('Need: ' + newMissing) : 'Count required') +
+                          '</span>';
                       }
                       var actionContainer = itemEl.querySelector('.action-container');
                       if (actionContainer) {
@@ -4228,7 +4333,9 @@
                       var badgesContainer = itemEl.querySelector('.action-badges-container');
                       if (badgesContainer) {
                         badgesContainer.innerHTML =
-                          '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle rounded-pill">Partially logged</span>';
+                          '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle rounded-pill">' +
+                          (CAN_VIEW_REQUIRED_BOARD_COUNT ? ('Logged ' + newReserved + '/' + totalNeeded + ' · Need: ' + newBalance) : 'Partially logged') +
+                          '</span>';
                       }
                       var actionContainer = itemEl.querySelector('.action-container');
                       if (actionContainer) {

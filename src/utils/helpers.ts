@@ -115,6 +115,25 @@ export function normalizeBoardLogRecipients(rawRecipients?: string | null): stri
   return [...new Set(parsed)].join(', ');
 }
 
+export function normalizeHiddenBoardCountEmails(raw?: string | string[] | null): string[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(/[,\s;\n]+/)
+      : [];
+  return [...new Set(list.map((e) => String(e || '').trim().toLowerCase()).filter((e) => e.includes('@')))];
+}
+
+export function canUserViewRequiredBoardCount(
+  userEmail: string | null | undefined,
+  stockConfig?: Pick<StockConfig, 'hideRequiredBoardCountEmails'> | null,
+): boolean {
+  const normalized = String(userEmail || '').trim().toLowerCase();
+  if (!normalized) return true;
+  const hidden = normalizeHiddenBoardCountEmails(stockConfig?.hideRequiredBoardCountEmails);
+  return !hidden.includes(normalized);
+}
+
 export const DEFAULT_STOCK_CONFIG: StockConfig = {
   locationId: '',
   locationName: '',
@@ -123,6 +142,7 @@ export const DEFAULT_STOCK_CONFIG: StockConfig = {
   missingSoAlertUserLogin: '',
   missingComponentAlertUserLogin: '',
   boardLogNotificationEmail: 'urbanvibeinteriordesign@gmail.com, sharon@urbanvibeinteriordesign.co.ke',
+  hideRequiredBoardCountEmails: [],
 };
 
 function positiveInteger(value: string | undefined, fallback: number) {

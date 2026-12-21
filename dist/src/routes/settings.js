@@ -807,6 +807,9 @@ async function renderSettingsPage(res, options = {}) {
         missingMappings,
         mappingDiagnostics,
         approvedUsers,
+        hiddenBoardCountEmails: Array.isArray(existing.stock?.hideRequiredBoardCountEmails)
+            ? existing.stock.hideRequiredBoardCountEmails.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean)
+            : [],
         sentReports,
     });
 }
@@ -1383,6 +1386,9 @@ router.post('/settings', validators, async (req, res) => {
                 missingSoAlertUserLogin: req.body.stockMissingSoAlertUserLogin?.trim() || '',
                 missingComponentAlertUserLogin: req.body.stockMissingComponentAlertUserLogin?.trim() || '',
                 boardLogNotificationEmail: (0, helpers_1.normalizeBoardLogRecipients)(req.body.stockBoardLogNotificationEmail?.trim() || req.body.boardLogNotificationEmail?.trim() || currentSettings.stock.boardLogNotificationEmail),
+                hideRequiredBoardCountEmails: Array.isArray(currentSettings.stock.hideRequiredBoardCountEmails)
+                    ? currentSettings.stock.hideRequiredBoardCountEmails
+                    : [],
             },
         });
         await (0, logService_1.logEvent)('info', 'Application settings updated', {

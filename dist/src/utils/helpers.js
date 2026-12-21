@@ -5,6 +5,8 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.DEFAULT_STOCK_CONFIG = exports.HARDCODED_BOARD_LOG_NOTIFICATION_EMAIL = exports.DEFAULT_PO_BILL_SCHEDULER_CONFIG = exports.DEFAULT_SCHEDULER_CONFIG = exports.DEFAULT_AI_EXTRACTION_CONFIG = exports.DEFAULT_PARSER_CONFIG = exports.DEFAULT_FIELD_MAPPINGS = void 0;
 exports.normalizeBoardLogRecipients = normalizeBoardLogRecipients;
+exports.normalizeHiddenBoardCountEmails = normalizeHiddenBoardCountEmails;
+exports.canUserViewRequiredBoardCount = canUserViewRequiredBoardCount;
 exports.createDefaultMailConfig = createDefaultMailConfig;
 exports.safeJsonParse = safeJsonParse;
 exports.createEmptyFieldMappings = createEmptyFieldMappings;
@@ -122,6 +124,21 @@ function normalizeBoardLogRecipients(rawRecipients) {
     }
     return [...new Set(parsed)].join(', ');
 }
+function normalizeHiddenBoardCountEmails(raw) {
+    const list = Array.isArray(raw)
+        ? raw
+        : typeof raw === 'string'
+            ? raw.split(/[,\s;\n]+/)
+            : [];
+    return [...new Set(list.map((e) => String(e || '').trim().toLowerCase()).filter((e) => e.includes('@')))];
+}
+function canUserViewRequiredBoardCount(userEmail, stockConfig) {
+    const normalized = String(userEmail || '').trim().toLowerCase();
+    if (!normalized)
+        return true;
+    const hidden = normalizeHiddenBoardCountEmails(stockConfig?.hideRequiredBoardCountEmails);
+    return !hidden.includes(normalized);
+}
 exports.DEFAULT_STOCK_CONFIG = {
     locationId: '',
     locationName: '',
@@ -130,6 +147,7 @@ exports.DEFAULT_STOCK_CONFIG = {
     missingSoAlertUserLogin: '',
     missingComponentAlertUserLogin: '',
     boardLogNotificationEmail: 'urbanvibeinteriordesign@gmail.com, sharon@urbanvibeinteriordesign.co.ke',
+    hideRequiredBoardCountEmails: [],
 };
 function positiveInteger(value, fallback) {
     const parsed = Number(value || '');

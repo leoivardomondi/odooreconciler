@@ -483,6 +483,75 @@
           </div>
         </div>
 
+        <!-- Per-User Required Board Count Visibility Card -->
+        <% if (typeof approvedUsers !== 'undefined' && approvedUsers && approvedUsers.length > 0) { const _settingsHiddenBoardSet = new Set((typeof hiddenBoardCountEmails !== 'undefined' && Array.isArray(hiddenBoardCountEmails) ? hiddenBoardCountEmails : []).map((e) => String(e || '').toLowerCase())); %>
+        <div class="email-automation-row border-secondary-subtle mb-4" style="border-left: 4px solid #0284c7; background: #ffffff; border-radius: 12px; box-shadow: 0 4px 12px rgba(2, 132, 199, 0.06);">
+          <div class="automation-card__header pb-2">
+            <div class="automation-card__identity">
+              <div class="automation-card__icon" style="background: linear-gradient(135deg, #0284c7, #0369a1); color: #fff; font-size: 1.05rem;">
+                👁
+              </div>
+              <div>
+                <div class="automation-card__title fw-bold" style="font-size: 1rem; color: #1e293b;">Board Reservation — Required Board Count Visibility</div>
+                <div class="automation-card__type text-muted small" style="font-size: 0.78rem;">Choose which users can view the required number of boards (Need: N) vs hidden (Count required)</div>
+              </div>
+            </div>
+            <div class="automation-card__actions d-flex align-items-center gap-2">
+              <button type="button" class="btn btn-sm btn-primary px-3 rounded-pill" id="saveBoardCountVisibilitySettingsBtn" onclick="saveBoardCountVisibilityFromSettings(event)">Save Visibility</button>
+            </div>
+          </div>
+          <div class="automation-card__body pt-2">
+            <div class="row g-2" id="settingsBoardCountVisibilityList">
+              <% approvedUsers.filter(u => u && Boolean(u.active) && u.email).forEach(u => { const emailLc = u.email.trim().toLowerCase(); const canSee = !_settingsHiddenBoardSet.has(emailLc); %>
+                <div class="col-md-6">
+                  <label class="d-flex align-items-center justify-content-between gap-2 px-3 py-2 rounded-3 border bg-light" style="cursor:pointer;">
+                    <div style="min-width:0;">
+                      <div class="fw-semibold text-dark text-truncate" style="font-size:0.84rem;"><%= u.odooEmployeeName || u.email %></div>
+                      <div class="small text-muted text-truncate" style="font-size:0.72rem;"><%= emailLc %></div>
+                    </div>
+                    <div class="form-check form-switch m-0 flex-shrink-0 d-flex align-items-center gap-2">
+                      <span class="badge rounded-pill settings-board-vis-pill <%= canSee ? 'bg-success-subtle text-success' : 'bg-warning-subtle text-warning-emphasis' %>" style="font-size:0.68rem;"><%= canSee ? 'Can view' : 'Hidden' %></span>
+                      <input class="form-check-input settings-board-vis-toggle" type="checkbox" role="switch" data-email="<%= emailLc %>" <%= canSee ? 'checked' : '' %> onchange="var pill=this.parentElement.querySelector('.settings-board-vis-pill'); if(pill){ pill.textContent=this.checked?'Can view':'Hidden'; pill.className='badge rounded-pill settings-board-vis-pill '+(this.checked?'bg-success-subtle text-success':'bg-warning-subtle text-warning-emphasis'); }">
+                    </div>
+                  </label>
+                </div>
+              <% }) %>
+            </div>
+          </div>
+        </div>
+        <script>
+          window.saveBoardCountVisibilityFromSettings = async function(ev) {
+            if (ev) ev.preventDefault();
+            var btn = document.getElementById('saveBoardCountVisibilitySettingsBtn');
+            var orig = btn ? btn.textContent : 'Save Visibility';
+            if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+            try {
+              var hiddenEmails = [];
+              document.querySelectorAll('.settings-board-vis-toggle').forEach(function(cb) {
+                if (!cb.checked && cb.getAttribute('data-email')) hiddenEmails.push(cb.getAttribute('data-email'));
+              });
+              var csrf = document.querySelector('input[name="_csrf"]');
+              var res = await fetch('/shop-floor/boards/required-count-visibility', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-Token': csrf ? csrf.value : '' },
+                body: JSON.stringify({ _csrf: csrf ? csrf.value : '', hiddenEmails: hiddenEmails })
+              });
+              var data = await res.json().catch(function() { return {}; });
+              if (!res.ok || !data.ok) throw new Error(data.error || 'Could not save visibility settings.');
+              if (typeof window.appNotify === 'function') {
+                window.appNotify('Required board count visibility saved.', { type: 'success', title: 'Saved' });
+              }
+            } catch (err) {
+              if (typeof window.appNotify === 'function') {
+                window.appNotify(err.message || 'Save failed.', { type: 'error', title: 'Error' });
+              }
+            } finally {
+              if (btn) { btn.disabled = false; btn.textContent = orig; }
+            }
+          };
+        </script>
+        <% } %>
+
         <input type="hidden" name="mailAutomationCount" id="mailAutomationCount" value="<%= form.mailAutomations.length %>" />
         <div id="emailAutomationRows" class="vstack gap-3">
           <% form.mailAutomations.forEach((item, itemIndex) => { const n = itemIndex + 1; %>

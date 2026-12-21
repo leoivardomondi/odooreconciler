@@ -109,6 +109,8 @@ export interface StockConfig {
   missingSoAlertUserLogin: string;
   missingComponentAlertUserLogin: string;
   boardLogNotificationEmail?: string;
+  /** Lowercased user emails who should NOT see the required board count (shown "Count required" instead). */
+  hideRequiredBoardCountEmails?: string[];
 }
 
 export type MailTransportMode = 'smtp';

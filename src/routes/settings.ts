@@ -1002,6 +1002,9 @@ async function renderSettingsPage(
     missingMappings,
     mappingDiagnostics,
     approvedUsers,
+    hiddenBoardCountEmails: Array.isArray(existing.stock?.hideRequiredBoardCountEmails)
+      ? existing.stock.hideRequiredBoardCountEmails.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean)
+      : [],
     sentReports,
   });
 }
@@ -1631,6 +1634,9 @@ router.post('/settings', validators, async (req: Request, res: Response) => {
         boardLogNotificationEmail: normalizeBoardLogRecipients(
           req.body.stockBoardLogNotificationEmail?.trim() || req.body.boardLogNotificationEmail?.trim() || currentSettings.stock.boardLogNotificationEmail,
         ),
+        hideRequiredBoardCountEmails: Array.isArray(currentSettings.stock.hideRequiredBoardCountEmails)
+          ? currentSettings.stock.hideRequiredBoardCountEmails
+          : [],
       },
     });
 

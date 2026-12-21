@@ -109,7 +109,11 @@ import { extractSoNameFromOrigin } from '../services/poJobSummaryAuditService';
 import { isCuttingProductOrWorkOrder } from '../services/workOrderQuantityReconciliationService';
 import { selectBestBoardComponent } from '../services/cuttingBoMReconciliationService';
 import { isAllowedAttendanceIp, normalizeIpAddress } from '../utils/siteAttendanceAccess';
-import { normalizeBoardLogRecipients } from '../utils/helpers';
+import {
+  canUserViewRequiredBoardCount,
+  normalizeBoardLogRecipients,
+  normalizeHiddenBoardCountEmails,
+} from '../utils/helpers';
 import { isAccountDeactivated } from '../utils/accountStatus';
 import { isExcludedFromBoardLogs, isExcludedFromOperators } from '../utils/shopFloorReporting';
 import { verifyEmployeeAttendancePin } from '../services/operatorPinVerificationService';
@@ -4758,6 +4762,19 @@ router.get('/shop-floor/boards', async (req: Request, res: Response) => {
       return hint ? { ...alert, recheckHint: hint } : alert;
     });
 
+    const isShopFloorAdmin = canManageShopFloor(req);
+    const canViewRequiredBoardCount = canUserViewRequiredBoardCount(req.authUser?.email, settings.stock);
+    const hiddenBoardCountEmails = normalizeHiddenBoardCountEmails(settings.stock?.hideRequiredBoardCountEmails);
+    const boardCountUsers = isShopFloorAdmin
+      ? (await getApprovedAuthUsers().catch(() => []))
+          .filter((u) => u && Boolean(u.active) && u.email)
+          .map((u) => ({
+            email: u.email.trim().toLowerCase(),
+            name: (u as any).odooEmployeeName || emailDisplayName(u.email) || u.email,
+            role: u.role,
+          }))
+      : [];
+
     res.render('shop-floor-boards', {
       pageTitle: 'Board Intake & Auto-Reserve',
       appName: 'SHOP FLOOR',
@@ -4775,6 +4792,10 @@ router.get('/shop-floor/boards', async (req: Request, res: Response) => {
       hasNextBoardLogPage,
       stockAlerts: annotatedStockAlerts,
       recheckHintsByLogId: boardRecheckHints.byLogId,
+      canViewRequiredBoardCount,
+      isShopFloorAdmin,
+      boardCountUsers,
+      hiddenBoardCountEmails,
       boardLogEmail: normalizeBoardLogRecipients(settings.stock?.boardLogNotificationEmail),
       customers,
       selectedDate,
@@ -5735,6 +5756,66 @@ router.post('/shop-floor/board-intake', async (req: Request, res: Response) => {
     return;
   } catch (err) {
     res.redirect('/shop-floor/boards?error=' + encodeURIComponent(err instanceof Error ? err.message : 'Failed to process board intake.'));
+  }
+});
+
+/**
+ * POST /shop-floor/boards/required-count-visibility — Admin setting to choose which users can view required board counts.
+ */
+router.post('/shop-floor/boards/required-count-visibility', async (req: Request, res: Response) => {
+  const wantsJson = Boolean(req.xhr || req.headers.accept?.includes('application/json') || req.is('json'));
+  if (!req.authUser) {
+    if (wantsJson) {
+      res.status(401).json({ ok: false, error: 'Please sign in first.' });
+      return;
+    }
+    res.redirect('/login');
+    return;
+  }
+
+  if (!canManageShopFloor(req)) {
+    const errorMsg = 'Administrator access required to update board count visibility settings.';
+    if (wantsJson) {
+      res.status(403).json({ ok: false, error: errorMsg });
+      return;
+    }
+    res.status(403).redirect('/shop-floor/boards?error=' + encodeURIComponent(errorMsg));
+    return;
+  }
+
+  try {
+    const hiddenEmails = normalizeHiddenBoardCountEmails(req.body?.hiddenEmails);
+    const settings = await getSettings();
+    await saveSettings({
+      baseUrl: settings.odoo.baseUrl,
+      database: settings.odoo.database,
+      username: settings.odoo.username,
+      apiKey: settings.odoo.apiKey,
+      keepExistingApiKey: true,
+      stock: {
+        ...settings.stock,
+        hideRequiredBoardCountEmails: hiddenEmails,
+      },
+    });
+    await logEvent('info', 'Required board count visibility updated', {
+      updatedBy: req.authUser.email,
+      hiddenCount: hiddenEmails.length,
+      hiddenEmails,
+    });
+
+    if (wantsJson) {
+      res.json({ ok: true, hiddenEmails, message: 'Board count visibility settings saved.' });
+      return;
+    }
+    const returnTo = String(req.body?.returnTo || '').startsWith('/settings') ? '/settings' : '/shop-floor/boards';
+    res.redirect(returnTo + '?message=' + encodeURIComponent('Board count visibility settings saved.'));
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Failed to save board count visibility settings.';
+    if (wantsJson) {
+      res.status(500).json({ ok: false, error: errMsg });
+      return;
+    }
+    res.redirect('/shop-floor/boards?error=' + encodeURIComponent(errMsg));
   }
 });
 
