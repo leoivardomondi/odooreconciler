@@ -44,6 +44,8 @@ exports.processBoardIntakePurchaseOrderFulfillment = processBoardIntakePurchaseO
 exports.reconcileRetroactiveBoardLogsForLinkedPos = reconcileRetroactiveBoardLogsForLinkedPos;
 exports.reconcileStuckBoardIntakeReceipts = reconcileStuckBoardIntakeReceipts;
 exports.checkAndWarnPurchaseOrdersForManualBoardIntake = checkAndWarnPurchaseOrdersForManualBoardIntake;
+exports.findSubstrateMismatchCandidatesForClient = findSubstrateMismatchCandidatesForClient;
+exports.doesSaleOrderLinesMatchSubstrateMismatch = doesSaleOrderLinesMatchSubstrateMismatch;
 exports.syncBoardIntakeEntry = syncBoardIntakeEntry;
 exports.revertBoardIntakeEntry = revertBoardIntakeEntry;
 exports.transferBoardIntakeEntriesToClient = transferBoardIntakeEntriesToClient;
@@ -60,6 +62,7 @@ const stockMirrorService_1 = require("./stockMirrorService");
 const logService_1 = require("./logService");
 const odooClient_1 = require("./odooClient");
 const boardProductClassifier_1 = require("./boardProductClassifier");
+const odooActivityService_1 = require("./odooActivityService");
 const poJobSummaryAuditService_1 = require("./poJobSummaryAuditService");
 const boardIntakeEmailNotificationService_1 = require("./boardIntakeEmailNotificationService");
 const AUTO_RETRY_INTERVAL_MS = 30 * 1000;
@@ -911,6 +914,208 @@ async function checkAndWarnPurchaseOrdersForManualBoardIntake(client, entry, cac
         return [];
     }
 }
+/**
+ * Pure matcher: given a logged board name and a client's pending/loaded board requirements,
+ * returns any active Sales Order(s) where the SO expected the SAME color & thickness but a
+ * DIFFERENT substrate (e.g. Beech Particle 18mm expected, Beech MDF 18mm logged),
+ * while ensuring that SO does NOT also expect the logged board itself.
+ */
+function findSubstrateMismatchCandidatesForClient(input) {
+    const loggedAttr = (0, boardProductClassifier_1.extractBoardAttributes)(input.loggedBoardName);
+    if (!loggedAttr.colorFamily || loggedAttr.substrate === 'other') {
+        return [];
+    }
+    const allReqs = [...(input.pendingProcesses || []), ...(input.loadedProcesses || [])];
+    const isSameSpecAsLogged = (productName) => {
+        const a = (0, boardProductClassifier_1.extractBoardAttributes)(productName);
+        return Boolean(a.colorFamily &&
+            a.colorFamily === loggedAttr.colorFamily &&
+            a.substrate === loggedAttr.substrate &&
+            (a.thicknessMm === null || loggedAttr.thicknessMm === null || a.thicknessMm === loggedAttr.thicknessMm));
+    };
+    // Group all expected requirements by SO name so we can verify an SO doesn't also expect the logged board
+    const expectedBySo = new Map();
+    for (const proc of allReqs) {
+        const soName = (0, poJobSummaryAuditService_1.extractSoNameFromOrigin)(proc.origin || null);
+        if (!soName || !proc.product_name)
+            continue;
+        const key = soName.trim().toUpperCase();
+        if (!expectedBySo.has(key))
+            expectedBySo.set(key, []);
+        expectedBySo.get(key).push(proc.product_name);
+    }
+    const results = [];
+    const seenKeys = new Set();
+    for (const proc of input.pendingProcesses || []) {
+        if (Number(proc.qty_missing ?? proc.qty_needed ?? 0) <= 0)
+            continue;
+        const soName = (0, poJobSummaryAuditService_1.extractSoNameFromOrigin)(proc.origin || null);
+        if (!soName || !proc.product_name)
+            continue;
+        const soKey = soName.trim().toUpperCase();
+        // If this SO already expects the logged board too, do NOT flag a substrate mismatch
+        const soProducts = expectedBySo.get(soKey) || [];
+        if (soProducts.some((pName) => isSameSpecAsLogged(pName)))
+            continue;
+        const reqAttr = (0, boardProductClassifier_1.extractBoardAttributes)(proc.product_name);
+        const sameColor = Boolean(reqAttr.colorFamily &&
+            (reqAttr.colorFamily === loggedAttr.colorFamily ||
+                reqAttr.colorFamily.includes(loggedAttr.colorFamily) ||
+                loggedAttr.colorFamily.includes(reqAttr.colorFamily)));
+        const differentSubstrate = reqAttr.substrate !== 'other' &&
+            reqAttr.substrate !== loggedAttr.substrate;
+        const compatibleThickness = reqAttr.thicknessMm === null ||
+            loggedAttr.thicknessMm === null ||
+            reqAttr.thicknessMm === loggedAttr.thicknessMm;
+        if (!sameColor || !differentSubstrate || !compatibleThickness)
+            continue;
+        const dedupeKey = `${soKey}::${proc.product_name.trim().toLowerCase()}`;
+        if (seenKeys.has(dedupeKey))
+            continue;
+        seenKeys.add(dedupeKey);
+        results.push({
+            soName: soKey,
+            moName: proc.mo_name || '',
+            expectedBoard: proc.product_name,
+            loggedBoard: input.loggedBoardName,
+            qtyNeeded: Number(proc.qty_missing || proc.qty_needed || 0),
+        });
+    }
+    return results;
+}
+/**
+ * Verifies that a Sales Order's actual order lines in Odoo contain the expected board
+ * (or its Cutting Service line) and do NOT already contain the logged board's substrate.
+ */
+function doesSaleOrderLinesMatchSubstrateMismatch(lines, expectedBoardName, loggedBoardName) {
+    const expAttr = (0, boardProductClassifier_1.extractBoardAttributes)(expectedBoardName);
+    const logAttr = (0, boardProductClassifier_1.extractBoardAttributes)(loggedBoardName);
+    if (!expAttr.colorFamily || expAttr.substrate === 'other' || logAttr.substrate === 'other') {
+        return false;
+    }
+    let hasExpectedLine = false;
+    let hasLoggedLine = false;
+    for (const line of lines || []) {
+        if (line.display_type)
+            continue;
+        const label = [Array.isArray(line.product_id) ? line.product_id[1] : '', String(line.name || '')]
+            .filter(Boolean)
+            .join(' ')
+            .trim();
+        if (!label)
+            continue;
+        const lineAttr = (0, boardProductClassifier_1.extractBoardAttributes)(label);
+        if (!lineAttr.colorFamily || lineAttr.substrate === 'other')
+            continue;
+        const colorMatchesExp = lineAttr.colorFamily === expAttr.colorFamily ||
+            lineAttr.colorFamily.includes(expAttr.colorFamily) ||
+            expAttr.colorFamily.includes(lineAttr.colorFamily);
+        const thicknessOkExp = expAttr.thicknessMm === null ||
+            lineAttr.thicknessMm === null ||
+            expAttr.thicknessMm === lineAttr.thicknessMm;
+        if (colorMatchesExp && lineAttr.substrate === expAttr.substrate && thicknessOkExp) {
+            hasExpectedLine = true;
+        }
+        const colorMatchesLog = lineAttr.colorFamily === logAttr.colorFamily ||
+            lineAttr.colorFamily.includes(logAttr.colorFamily) ||
+            logAttr.colorFamily.includes(lineAttr.colorFamily);
+        const thicknessOkLog = logAttr.thicknessMm === null ||
+            lineAttr.thicknessMm === null ||
+            logAttr.thicknessMm === lineAttr.thicknessMm;
+        if (colorMatchesLog && lineAttr.substrate === logAttr.substrate && thicknessOkLog) {
+            hasLoggedLine = true;
+        }
+    }
+    return hasExpectedLine && !hasLoggedLine;
+}
+async function notifySalespersonOnBoardSubstrateMismatch(client, entry) {
+    const partnerId = Number(entry.partner_id || 0);
+    if (partnerId <= 0 || !entry.product_name)
+        return 0;
+    const [pendingProcesses, loadedProcesses] = await Promise.all([
+        (0, repositories_1.getPendingShopFloorProcesses)({ partnerId, status: 'pending' }).catch(() => []),
+        (0, repositories_1.getPendingShopFloorProcesses)({ partnerId, status: 'loaded' }).catch(() => []),
+    ]);
+    const candidates = findSubstrateMismatchCandidatesForClient({
+        loggedBoardName: entry.product_name,
+        pendingProcesses,
+        loadedProcesses,
+    });
+    if (!candidates.length)
+        return 0;
+    const uniqueSoNames = [...new Set(candidates.map((c) => c.soName))];
+    const saleOrders = await client.searchReadRecords('sale.order', {
+        domain: [
+            ['name', 'in', uniqueSoNames],
+            ['partner_id', '=', partnerId],
+            ['state', 'in', ['sale', 'done']],
+        ],
+        fields: ['id', 'name', 'partner_id', 'user_id', 'create_uid', 'state', 'company_id'],
+        limit: uniqueSoNames.length + 5,
+    }).catch(() => []);
+    const soByName = new Map();
+    for (const so of saleOrders) {
+        const companyId = Array.isArray(so.company_id) ? Number(so.company_id[0]) : 0;
+        if (companyId === 3 || String(so.name || '').toUpperCase().startsWith('VA/'))
+            continue;
+        soByName.set(String(so.name || '').trim().toUpperCase(), so);
+    }
+    let createdCount = 0;
+    for (const cand of candidates) {
+        const so = soByName.get(cand.soName);
+        if (!so)
+            continue;
+        // Verify this exact Sales Order has the expected board/cutting line and does NOT already have the logged board
+        const soLines = await client.getSaleOrderLines(so.id).catch(() => []);
+        if (soLines.length > 0 && !doesSaleOrderLinesMatchSubstrateMismatch(soLines, cand.expectedBoard, cand.loggedBoard)) {
+            continue;
+        }
+        const salespersonId = (Array.isArray(so.user_id) ? Number(so.user_id[0]) : 0) ||
+            (Array.isArray(so.create_uid) ? Number(so.create_uid[0]) : 0);
+        if (!salespersonId)
+            continue;
+        const activitySummary = `EDIT ORDER LINE: Change ${cand.expectedBoard} to ${cand.loggedBoard}`;
+        const openActivities = await (0, odooActivityService_1.findOpenActivities)(client, {
+            modelName: 'sale.order',
+            recordId: so.id,
+        }).catch(() => []);
+        const alreadyOpen = openActivities.some((act) => {
+            const clean = (0, odooActivityService_1.stripSummaryTimestamp)(String(act.summary || ''));
+            return (clean.includes('edit order line') &&
+                clean.includes(cand.expectedBoard.toLowerCase()) &&
+                clean.includes(cand.loggedBoard.toLowerCase()));
+        });
+        if (alreadyOpen)
+            continue;
+        const actorName = entry.matched_by
+            ? `${entry.actor_name || entry.actor_email || 'Operator'} (Matched by ${entry.matched_by})`
+            : (entry.actor_name || entry.actor_email || 'Operator');
+        const activityId = await (0, odooActivityService_1.createTodoActivity)(client, {
+            modelName: 'sale.order',
+            recordId: so.id,
+            userId: salespersonId,
+            summary: activitySummary,
+            noteLines: [
+                `Sales Order: ${so.name} (Client: ${entry.customer_name})`,
+                `Expected on SO / MO${cand.moName ? ` (${cand.moName})` : ''}: ${cand.expectedBoard} (${cand.qtyNeeded} sheet${cand.qtyNeeded === 1 ? '' : 's'})`,
+                `Physically Logged at Gate: ${cand.loggedBoard} (${entry.quantity} sheet${Number(entry.quantity) === 1 ? '' : 's'}) by ${actorName}`,
+                `Action Required: Please edit "${cand.expectedBoard}" into "${cand.loggedBoard}" in the Sales Order line (and its Cutting Service line if applicable) so production and billing match the physical board received.`,
+            ],
+        });
+        createdCount += 1;
+        await (0, logService_1.logEvent)('info', 'Board intake substrate mismatch: notified salesperson via SO activity', {
+            boardIntakeId: entry.id,
+            soId: so.id,
+            soName: so.name,
+            salespersonId,
+            activityId,
+            expectedBoard: cand.expectedBoard,
+            loggedBoard: cand.loggedBoard,
+            quantity: entry.quantity,
+        }).catch(() => undefined);
+    }
+    return createdCount;
+}
 async function syncBoardIntakeEntry(id) {
     let entry = await (0, repositories_1.getBoardIntakeQueueEntry)(id);
     if (!entry)
@@ -1129,6 +1334,11 @@ async function syncBoardIntakeEntry(id) {
                 boardLogId: id,
                 matchedAt: new Date().toISOString(),
             }).catch(() => null);
+        }
+        else if (partnerId > 0) {
+            await notifySalespersonOnBoardSubstrateMismatch(client, activeEntry).catch((mismatchErr) => {
+                console.warn('[BoardIntakeSyncService] Substrate mismatch SO activity check warning:', mismatchErr);
+            });
         }
         await (0, repositories_1.updateBoardIntakeQueueEntry)(id, {
             status: 'synced',
